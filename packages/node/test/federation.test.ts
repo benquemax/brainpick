@@ -567,6 +567,40 @@ describe("migrating per-project host entries (spec/75 --from-hosts)", () => {
     expect(scanHosts({ HOME: join(dir, "nohome") })).toEqual([]);
   });
 
+  test("scanHosts discovers antigravity, claude-desktop (incl. APPDATA), env HOME ~, and trailing-slash dedup", () => {
+    const dir = tempDir();
+    const home = join(dir, "home");
+    const appdata = join(dir, "appdata");
+    const a = copyBundle("kotiaurinko");
+    const b = copyBundle("kotikirja");
+    const tildeBrain = join(home, "my-brain");
+    mkdirSync(tildeBrain, { recursive: true });
+    mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+    writeFileSync(
+      join(home, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({
+        mcpServers: {
+          brainpick: { command: "/usr/local/bin/brainpick", args: ["mcp", "--root", `${a}/`] },
+          homebrain: { command: "/usr/local/bin/brainpick", args: ["mcp", "--root", "~/my-brain"] },
+        },
+      }),
+    );
+    writeFileSync(
+      join(home, ".claude.json"),
+      JSON.stringify({ mcpServers: { brainpick: { command: "brainpick", args: ["mcp", "--root", a] } } }),
+    );
+    mkdirSync(join(appdata, "Claude"), { recursive: true });
+    writeFileSync(
+      join(appdata, "Claude", "claude_desktop_config.json"),
+      JSON.stringify({ mcpServers: { brainpick: { command: "npx", args: ["brainpick", "mcp", "--root", b] } } }),
+    );
+    const found = scanHosts({ HOME: home, APPDATA: appdata });
+    const byRoot = new Map(found.map((item) => [item.root, item.hosts]));
+    expect(byRoot.get(a)).toEqual(["claude-code", "antigravity"]);
+    expect(byRoot.get(tildeBrain)).toEqual(["antigravity"]);
+    expect(byRoot.get(b)).toEqual(["claude-desktop"]);
+  });
+
   test("register --from-hosts registers bundles and reports the rest", () => {
     const dir = tempDir();
     const home = join(dir, "home");

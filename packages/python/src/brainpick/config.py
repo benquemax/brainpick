@@ -158,6 +158,16 @@ class ModelsConfig:
 
 
 @dataclass
+class AgentConfig:
+    """[agent] — optional config-level persona and always-on instructions files.
+    Never compiled, indexed, or vectorized; injected via MCP instructions and
+    per-harness native rules/includes when the referenced files exist."""
+
+    persona: str = ""
+    instructions: str = ""
+
+
+@dataclass
 class Config:
     spec: str = "0.1"
     bundle: BundleConfig = field(default_factory=BundleConfig)
@@ -171,10 +181,11 @@ class Config:
     similarity_gaps: SimilarityGapsConfig = field(default_factory=SimilarityGapsConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     half_life: HalfLifeConfig = field(default_factory=HalfLifeConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
 
 
 _SECTIONS = ("bundle", "index", "modules", "serve", "ui", "validate", "update", "similarity_gaps",
-             "brain", "half_life")
+             "brain", "half_life", "agent")
 _MODEL_TABLES = ("embedding", "extraction")
 # [models.*] tables are nested and handled separately below.
 _KNOWN_TOP = {"spec", "models", *_SECTIONS}

@@ -186,9 +186,10 @@ def _changed_paths(old_files: dict, new_files: dict) -> list[str]:
 class ServeState:
     """Current graph + seq, the delta ring, and the asyncio subscriber registry."""
 
-    def __init__(self, root: str | Path, config: Config):
+    def __init__(self, root: str | Path, config: Config, config_root: str | Path | None = None):
         self.root = Path(root)
         self.config = config
+        self.config_root: Path | None = Path(config_root).resolve() if config_root is not None else None
         self.graph: dict = {"edges": [], "ghosts": [], "islands": [], "nodes": [], "stats": {}, "tags": {}}
         self.manifest: dict = {}
         self.records: list[dict] = []
@@ -213,7 +214,7 @@ class ServeState:
 
     def load(self) -> None:
         """Compile if stale (a serve is a compile), then hold the artifacts."""
-        result = run_compile(self.root, config=self.config)
+        result = run_compile(self.root, config=self.config, config_root=self.config_root)
         self.update = result.update
         self.whats_new = result.whats_new
         if result.changed:

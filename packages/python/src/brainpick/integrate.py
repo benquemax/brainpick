@@ -1,22 +1,13 @@
 """`brainpick integrate <target>`: meet agents where they live.
 
-Three targets, one family voice (mirrors henxels' `integrate`):
-
-- `claude-code`  — write the Agent Skill into the repo, then PRINT a paste-able
-  graph-before-grep PreToolUse hook and the `claude mcp add` snippet (settings.json
-  is never edited for you).
-- `opencode`     — write the skill under OpenCode's convention, then PRINT the
-  opencode.json MCP snippet.
-- `agents-md`    — ensure an AGENTS.md exists (the one place integrate may create a
-  file), install the brain-report markers if absent, and compile so the block fills.
+Every agent harness is registered as a self-contained module under
+`brainpick.harnesses` (claude-code, claude-desktop, opencode, dsh, antigravity);
+`agents-md` is the harness-agnostic report + ritual target.
 
 Every target also installs the brain ritual block (spec/20) into AGENTS.md when
 one exists — pull and compile first, consult before grepping, record while
 working, commit and push last — directly below the report block; `agents-md`
 creates the file so the ritual always lands.
-- `dsh`          — write the Agent Skill (the `.claude/skills` convention dsh shares),
-  then PRINT the `cordis.patch.yml` insert that mounts brainpick through
-  `@deepseek-ai/dsh-mcp-client` (dsh has no `claude mcp add`; a server is a config row).
 
 The shipped Agent Skill (integrations/skill/SKILL.md, canonical) and the ritual
 (integrations/ritual/RITUAL.md) ride inside the package; parity tests assert the
@@ -36,17 +27,17 @@ from brainpick.compile.pipeline import run_compile
 from brainpick.compile.t1 import REPORT_BEGIN_PREFIX, REPORT_END_MARKER
 from brainpick.config import resolve_bundle
 from brainpick.detect import find_repo_root
-from brainpick.scaffold import _Voice, dsh_snippet, mcp_snippets
+from brainpick.harnesses import HARNESSES, HarnessAdapter, get_harness
+from brainpick.scaffold import _Voice, _package_project_dir, brainpick_command
 
-TARGETS = ("claude-code", "opencode", "agents-md", "dsh")
+TARGETS: tuple[str, ...] = (*HARNESSES.keys(), "agents-md")
 HENXELS_BEGIN = "<!-- henxels:begin -->"
 
 # harness -> where its Agent Skill lands, relative to the repo root
-SKILL_DESTINATIONS = {
-    "claude-code": Path(".claude") / "skills" / "brainpick" / "SKILL.md",
-    "opencode": Path(".opencode") / "skills" / "brainpick" / "SKILL.md",
-    # dsh loads Agent Skills from the same .claude/skills convention as Claude Code.
-    "dsh": Path(".claude") / "skills" / "brainpick" / "SKILL.md",
+SKILL_DESTINATIONS: dict[str, Path] = {
+    name: dest
+    for name, adapter in HARNESSES.items()
+    if (dest := adapter.skill_destination) is not None
 }
 
 _MINIMAL_AGENTS = "# AGENTS.md\n\nWorking notes for agents in this repository.\n"
@@ -155,30 +146,6 @@ def _ritual_for_harness(voice: _Voice, repo: Path, dry_run: bool) -> None:
         (repo / "AGENTS.md").write_text(out, encoding="utf-8")
 
 
-def _graph_before_grep_hook() -> str:
-    """A paste-able Claude Code PreToolUse fragment that nudges the agent toward
-    the brain before it greps — advisory (exit 0), never a block."""
-    fragment = {
-        "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": "Grep|Glob",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": (
-                                "echo 'brainpick: consult the brain first — brain_search "
-                                "or `brainpick search` before grepping' >&2"
-                            ),
-                        }
-                    ],
-                }
-            ]
-        }
-    }
-    return json.dumps(fragment, indent=2)
-
-
 _STUB_TEMPLATE = """---
 {frontmatter}
 ---
@@ -193,7 +160,6 @@ copy is canonical and carries its prerequisites and tools.
 - Tools: {tools}
 """
 
-
 _STUB_MARK = "This skill lives in the brain at"
 
 
@@ -201,11 +167,7 @@ def render_skill_stub(skill: dict) -> str:
     """The pointer stub for one exported skill (spec/85 *Exported skills*): the
     harness loads it on its trigger, the brain stays canonical."""
     name = posixpath.splitext(posixpath.basename(skill["path"]))[0]
-    # split/join also flattens YAML line-break characters (\x85, U+2028) that safe_dump
-    # would fold; falling back to the title after the strip keeps an empty value out.
     description = " ".join((skill.get("description") or "").split()) or skill["title"]
-    # safe_dump quotes only when needed: a bare `a: b` or `a #b` (or name `yes`) is
-    # invalid/mistyped YAML and the harness silently drops the skill.
     frontmatter = yaml.safe_dump({"name": name, "description": description},
                                  allow_unicode=True, width=10**9, sort_keys=False).rstrip("\n")
     return _STUB_TEMPLATE.format(
@@ -227,12 +189,16 @@ def exported_skill_stubs(root: Path) -> list[dict]:
     return [s for s in data.get("skills", []) if "agent-skill" in (s.get("export") or [])]
 
 
-def _skills_dir(repo: Path, target: str, override: Path | None) -> Path:
-    return override or (repo / SKILL_DESTINATIONS[target]).parent.parent
+_BRAINPICK_SKILL_PREFIX = "---\nname: brainpick\n"
+_EPHEMERAL_CACHE_MARKERS = ("uv/archive-v0", "_npx", "npm-cache")
+
+
+def _looks_ephemeral(path: Path) -> bool:
+    posix = path.as_posix()
+    return any(marker in posix for marker in _EPHEMERAL_CACHE_MARKERS)
 
 
 def _write_stubs(voice: _Voice, root: Path, skills_dir: Path, dry_run: bool) -> None:
-    # compile output sits under the bundle that brainpick.toml points at, not under --root
     bundle, _ = resolve_bundle(root)
     for skill in exported_skill_stubs(bundle):
         name = posixpath.splitext(posixpath.basename(skill["path"]))[0]
@@ -244,10 +210,16 @@ def _write_stubs(voice: _Voice, root: Path, skills_dir: Path, dry_run: bool) -> 
         if dry_run:
             voice.step(f"• write the exported skill stub {dest}")
             continue
+        if dest.is_symlink():
+            voice.line("!", f"exported skill {skill['path']} skipped — {dest} is a symlink "
+                            "(not managed by brainpick); delete it to let brainpick manage it")
+            continue
+        if dest.is_dir():
+            voice.line("!", f"exported skill {skill['path']} skipped — {dest} is a directory; "
+                            "delete it to let brainpick manage it")
+            continue
         existed = dest.is_file()
-        # --target can point at a shared dir (~/.claude/skills): a SKILL.md without the
-        # stub's own sentence came from a person or another tool, so it is left alone.
-        if existed and _STUB_MARK not in dest.read_text(encoding="utf-8"):
+        if existed and _STUB_MARK not in dest.read_text(encoding="utf-8", errors="replace"):
             voice.line("!", f"exported skill {skill['path']} skipped — {dest} was not written by "
                             "brainpick; delete it to let brainpick manage it")
             continue
@@ -256,13 +228,61 @@ def _write_stubs(voice: _Voice, root: Path, skills_dir: Path, dry_run: bool) -> 
         voice.line("✓", f"exported skill: {'updated' if existed else 'wrote'} {dest} → {skill['path']}")
 
 
-def _write_skill(skills_dir: Path, dry_run: bool) -> tuple[Path, bool]:
+def _install_skill(voice: _Voice, skills_dir: Path, dry_run: bool, symlink: bool = False) -> tuple[Path, str]:
+    """Install the brainpick SKILL.md (copy or symlink).
+
+    Returns (dest, status) where status ∈ {"ok", "skipped", "error"}.
+    Never overwrites a hand-written non-brainpick file or unlinks a directory.
+    """
     dest = skills_dir / "brainpick" / "SKILL.md"
-    existed = dest.is_file()
-    if not dry_run:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(skill_text(), encoding="utf-8")
-    return dest, existed
+    is_link = dest.is_symlink()
+    is_dir = dest.is_dir() and not is_link
+    is_file = dest.is_file() and not is_link
+    existed = is_link or is_file
+
+    if is_dir:
+        voice.line("✗", f"skill: {dest} is a directory — remove it before integrating")
+        return dest, "error"
+
+    if is_file:
+        try:
+            existing_text = dest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            existing_text = ""
+        if not existing_text.startswith(_BRAINPICK_SKILL_PREFIX):
+            voice.line("!", f"skill: skipped {dest} — not written by brainpick; "
+                            "delete it to let brainpick manage it")
+            return dest, "skipped"
+
+    if symlink:
+        src = skill_path()
+        if _looks_ephemeral(src):
+            voice.line("!", f"skill: {src} looks like an ephemeral package cache — "
+                            "the symlink may break when the cache is evicted (re-run without --link to copy)")
+        if dry_run:
+            voice.line("✓", f"skill: would link {dest}")
+            return dest, "ok"
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if existed:
+                dest.unlink()
+            dest.symlink_to(src)
+        except OSError as error:
+            voice.line("✗", f"skill: could not create symlink {dest} → {src} ({error}) — "
+                            "re-run without --link to copy, or enable Developer Mode on Windows")
+            return dest, "error"
+        voice.line("✓", f"skill: {'relinked' if existed else 'linked'} {dest}")
+        return dest, "ok"
+
+    if dry_run:
+        voice.line("✓", f"skill: would write {dest}")
+        return dest, "ok"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if is_link:
+        dest.unlink()
+    dest.write_text(skill_text(), encoding="utf-8")
+    voice.line("✓", f"skill: {'updated' if existed else 'wrote'} {dest}")
+    return dest, "ok"
 
 
 def _insert_report_markers(text: str) -> str:
@@ -276,54 +296,29 @@ def _insert_report_markers(text: str) -> str:
     return text.rstrip("\n") + "\n\n" + _REPORT_PLACEHOLDER + "\n"
 
 
-def _integrate_claude_code(voice: _Voice, root: Path, repo: Path, dry_run: bool, skills_dir: Path | None) -> int:
-    skills_dir = _skills_dir(repo, "claude-code", skills_dir)
-    dest, existed = _write_skill(skills_dir, dry_run)
-    verb = "would write" if dry_run else ("updated" if existed else "wrote")
-    voice.line("✓", f"skill: {verb} {dest}")
-    _write_stubs(voice, root, skills_dir, dry_run)
+def _integrate_harness(
+    adapter: HarnessAdapter,
+    voice: _Voice,
+    root: Path,
+    repo: Path,
+    dry_run: bool,
+    skills_dir: Path | None,
+    symlink: bool,
+) -> int:
+    resolved_skills = skills_dir or (repo / adapter.default_skills_dir if adapter.default_skills_dir else None)
+    if symlink and resolved_skills is None:
+        voice.line("!", f"--link has no effect for {adapter.name} without --target DIR")
+    if resolved_skills is not None:
+        _, status = _install_skill(voice, resolved_skills, dry_run, symlink=symlink)
+        if status == "error":
+            return 1
+        _write_stubs(voice, root, resolved_skills, dry_run)
     _ritual_for_harness(voice, repo, dry_run)
     if dry_run:
-        voice.step("• print the graph-before-grep PreToolUse hook and the `claude mcp add` snippet")
+        voice.step(f"• {adapter.dry_run_summary}")
         return 0
     voice.raw()
-    voice.raw("Paste into .claude/settings.json (settings are never edited for you):")
-    voice.raw()
-    voice.raw(_graph_before_grep_hook())
-    voice.raw()
-    voice.raw(mcp_snippets(root))
-    return 0
-
-
-def _integrate_opencode(voice: _Voice, root: Path, repo: Path, dry_run: bool, skills_dir: Path | None) -> int:
-    skills_dir = _skills_dir(repo, "opencode", skills_dir)
-    dest, existed = _write_skill(skills_dir, dry_run)
-    verb = "would write" if dry_run else ("updated" if existed else "wrote")
-    voice.line("✓", f"skill: {verb} {dest}")
-    _write_stubs(voice, root, skills_dir, dry_run)
-    _ritual_for_harness(voice, repo, dry_run)
-    if dry_run:
-        voice.step("• print the opencode.json MCP snippet")
-        return 0
-    voice.raw()
-    voice.raw("Add the MCP server to opencode.json (merging JSON is left to you):")
-    voice.raw()
-    voice.raw(mcp_snippets(root))
-    return 0
-
-
-def _integrate_dsh(voice: _Voice, root: Path, repo: Path, dry_run: bool, skills_dir: Path | None) -> int:
-    skills_dir = _skills_dir(repo, "dsh", skills_dir)
-    dest, existed = _write_skill(skills_dir, dry_run)
-    verb = "would write" if dry_run else ("updated" if existed else "wrote")
-    voice.line("✓", f"skill: {verb} {dest}")
-    _write_stubs(voice, root, skills_dir, dry_run)
-    _ritual_for_harness(voice, repo, dry_run)
-    if dry_run:
-        voice.step("• print the cordis.patch.yml insert for @deepseek-ai/dsh-mcp-client")
-        return 0
-    voice.raw()
-    voice.raw(dsh_snippet(root))
+    voice.raw(adapter.render_instructions(root, brainpick_command(), _package_project_dir() is not None))
     return 0
 
 
@@ -360,19 +355,24 @@ def _integrate_agents_md(voice: _Voice, root: Path, repo: Path, dry_run: bool) -
     return 0
 
 
-def run_integrate(target: str, root: str | Path, dry_run: bool = False,
-                  skills_dir: str | Path | None = None) -> int:
-    """`skills_dir` (CLI `--target`) overrides where `<name>/SKILL.md` lands for the
-    harness targets — e.g. `~/.claude/skills` for a user-level install."""
+def run_integrate(
+    target: str,
+    root: str | Path,
+    dry_run: bool = False,
+    skills_dir: str | Path | None = None,
+    symlink: bool = False,
+) -> int:
+    """`skills_dir` (CLI `--target`) overrides where `<name>/SKILL.md` lands for
+    harness targets; `symlink` (CLI `--link`) symlinks SKILL.md instead of copying."""
     if target not in TARGETS:
         print(f"unknown target {target!r}; choose from {', '.join(TARGETS)}")
+        return 1
+    if (skills_dir or symlink) and target == "agents-md":
+        print("--target/--link do not apply to agents-md (agents-md writes no skills)")
         return 1
     voice = _Voice(os.environ)
     voice.banner()
     root = Path(root).resolve()
-    if skills_dir and target == "agents-md":
-        print("--target only applies to claude-code, opencode and dsh (agents-md writes no skills)")
-        return 1
     skills_dir = Path(skills_dir).expanduser().resolve() if skills_dir else None
     if not root.is_dir():
         voice.line("✗", f"{root} is not a directory")
@@ -383,10 +383,7 @@ def run_integrate(target: str, root: str | Path, dry_run: bool = False,
         voice.raw()
         voice.raw(f"dry run — nothing written. integrate {target} would:")
 
-    if target == "claude-code":
-        return _integrate_claude_code(voice, root, repo, dry_run, skills_dir)
-    if target == "opencode":
-        return _integrate_opencode(voice, root, repo, dry_run, skills_dir)
-    if target == "dsh":
-        return _integrate_dsh(voice, root, repo, dry_run, skills_dir)
+    adapter = get_harness(target)
+    if adapter is not None:
+        return _integrate_harness(adapter, voice, root, repo, dry_run, skills_dir, symlink)
     return _integrate_agents_md(voice, root, repo, dry_run)

@@ -1,5 +1,21 @@
 # Update log
 
+## 2026-11-25
+
+- Added: modular `harnesses/` adapter architecture across both Python and Node
+  engines (`claude-code`, `claude-desktop`, `opencode`, `dsh`, `antigravity`),
+  `--link` symlink mode on [brainpick integrate](reference/cli/integrate.md),
+  expanded `--from-hosts` host scanning (including Claude Desktop, OpenCode,
+  and Antigravity), and a native Antigravity plugin bundle under
+  `integrations/antigravity/`.
+- Added: optional config-level `[agent]` section
+  ([agent.persona](reference/config/agent-persona.md),
+  [agent.instructions](reference/config/agent-instructions.md)) for always-on
+  identity and instructions — pure configuration excluded from compilation,
+  vectorization, and `t1/timeline.json`, confined inside the config root when
+  declared in shared `brainpick.toml`, and injected via MCP `instructions`
+  (cortex first, then `here` overlay) and harness adapters.
+
 ## 2026-10-26
 
 - Fixed: [brainpick integrate](reference/cli/integrate.md) finds exported skills

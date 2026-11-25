@@ -493,6 +493,36 @@ def test_scan_hosts_finds_every_per_project_root(tmp_path):
     assert scan_hosts({"HOME": str(tmp_path / "nohome")}) == []
 
 
+def test_scan_hosts_discovers_antigravity_and_claude_desktop(tmp_path):
+    from brainpick.federation import scan_hosts
+
+    home = tmp_path / "home"
+    appdata = tmp_path / "appdata"
+    a = copy_bundle(tmp_path, "kotiaurinko")
+    b = copy_bundle(tmp_path, "kotikirja")
+    tilde_brain = home / "my-brain"
+    tilde_brain.mkdir(parents=True)
+    (home / ".gemini" / "config").mkdir(parents=True)
+    (home / ".gemini" / "config" / "mcp_config.json").write_text(json.dumps({
+        "mcpServers": {
+            "brainpick": {"command": "/usr/local/bin/brainpick", "args": ["mcp", "--root", f"{a}/"]},
+            "homebrain": {"command": "/usr/local/bin/brainpick", "args": ["mcp", "--root", "~/my-brain"]},
+        },
+    }), encoding="utf-8")
+    (home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"brainpick": {"command": "brainpick", "args": ["mcp", "--root", str(a)]}},
+    }), encoding="utf-8")
+    (appdata / "Claude").mkdir(parents=True)
+    (appdata / "Claude" / "claude_desktop_config.json").write_text(json.dumps({
+        "mcpServers": {"brainpick": {"command": "uvx", "args": ["brainpick", "mcp", "--root", str(b)]}},
+    }), encoding="utf-8")
+    found = scan_hosts({"HOME": str(home), "APPDATA": str(appdata)})
+    by_root = {item.root: item.hosts for item in found}
+    assert by_root[a] == ["claude-code", "antigravity"]
+    assert by_root[tilde_brain] == ["antigravity"]
+    assert by_root[b] == ["claude-desktop"]
+
+
 def test_register_from_hosts_registers_bundles_and_reports_the_rest(tmp_path, capsys):
     from brainpick.cli import main
 

@@ -13,6 +13,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { inferConfigRoot, renderAgentPrompt, renderFederatedAgentPrompt } from "./agent-prompt";
 import { BEGIN_PREFIX, END_MARKER, topGhosts } from "./compile/t1";
 import { todoCounts, type TodoRecord } from "./compile/todos";
 import type { DocRecord, GraphStats } from "./compile/t1";
@@ -1439,7 +1440,7 @@ export async function contractPayload(
 
   if (compileFirst) {
     try {
-      await runCompile(root, false, null, held.config);
+      await runCompile(root, false, null, held.config, held.configRoot);
       await held.load();
     } catch {
       // a failed compile shows up as an unmet requirement below
@@ -1512,7 +1513,7 @@ export async function contractPayload(
   let freshOk = false;
   let freshDetail: string | null = null;
   try {
-    const verdict = checkFresh(root);
+    const verdict = checkFresh(root, held.config, held.configRoot);
     freshOk = verdict.fresh;
     freshDetail = verdict.fresh ? null : verdict.reason;
   } catch (error) {
@@ -1632,21 +1633,46 @@ async function federatedShow(
   return result;
 }
 
-function instructionsFor(target: ServeState | BrainSet): string {
+function brainConfigPair(brain: Brain): [string, ReturnType<typeof loadConfig>] {
+  if (brain.configRoot !== null) return [brain.configRoot, loadConfig(brain.configRoot)];
+  if (brain.state !== null) {
+    const cfg = brain.state.config;
+    return [inferConfigRoot(brain.root, cfg), cfg];
+  }
+  const cfg = loadConfig(brain.root);
+  return [inferConfigRoot(brain.root, cfg), cfg];
+}
+
+export function instructionsFor(target: ServeState | BrainSet): string {
   const base =
     "A compiled knowledge bundle (an agent's brain). Start with brain_overview, " +
     "find docs with brain_search, open them with brain_read, walk links with " +
     "brain_neighbors, and add knowledge with brain_write.";
-  if (!(target instanceof BrainSet) || !target.federated) return base;
+  if (!(target instanceof BrainSet) || !target.federated) {
+    let extra: string | null = null;
+    if (target instanceof BrainSet) {
+      const [cfgRoot, cfg] = brainConfigPair(target.brains[0]!);
+      extra = renderAgentPrompt(cfgRoot, cfg);
+    } else {
+      const cfgRoot = target.configRoot ?? inferConfigRoot(target.root, target.config);
+      extra = renderAgentPrompt(cfgRoot, target.config);
+    }
+    return extra ? `${base}\n\n${extra}` : base;
+  }
   const aliases = target.brains
     .map((b) => b.alias + (b.here ? " (here)" : isCortex(b.role) ? " (me)" : ""))
     .join(", ");
-  return (
+  const text =
     `${target.brains.length} brains behind one server: ${aliases}. brain_search searches ` +
     "all of them by default (scope narrows to here, me, or aliases); every path is " +
     "alias:path and brain_read/brain_neighbors/brain_write take it. " +
-    base
-  );
+    base;
+  const entries = target.brains.map((b) => {
+    const [cfgRoot, cfg] = brainConfigPair(b);
+    return { configRoot: cfgRoot, config: cfg, isCortex: isCortex(b.role), isHere: b.here };
+  });
+  const extra = renderFederatedAgentPrompt(entries);
+  return extra ? `${text}\n\n${extra}` : text;
 }
 
 // -- the McpServer wrapper -------------------------------------------------------------
@@ -1816,7 +1842,7 @@ export function createMcpServer(state: ServeState | BrainSet, writeRefusal: stri
   // which tools to register.
   const focusConfig =
     state instanceof BrainSet
-      ? (state.focus.state?.config ?? loadConfig(state.focus.root))
+      ? (state.focus.state?.config ?? loadConfig(state.focus.configRoot ?? state.focus.root))
       : state.config;
   // spec/100 + spec/105: the ladder off|status|sync|contribute|push, climbed upwards
   const levels: Record<string, number> = { off: 0, status: 1, sync: 2, contribute: 3, push: 4 };

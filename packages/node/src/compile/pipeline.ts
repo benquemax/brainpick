@@ -3,7 +3,8 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 
-import { isBrain, loadConfig, resolveGraphBackend, type Config } from "../config";
+import { agentExcludePatterns } from "../agent-prompt";
+import { isBrain, resolveBundle, resolveGraphBackend, type Config } from "../config";
 import { scan, type Document } from "../core/bundle";
 import { canonicalJson, canonicalJsonl, cmpStr, type JsonValue } from "../core/canonical";
 import { atomicWrite, readTextOrNull } from "../core/fs";
@@ -142,18 +143,21 @@ function refreshReport(
 /** Advisory T1 artifact (spec/90): the bundle's git history distilled for the
  * Time Machine. A git failure skips the file — it never blocks T1, and it is not
  * tracked as a normative manifest tier hash (git state is external). */
-function writeTimeline(root: string, config: Config): void {
+function writeTimeline(root: string, config: Config, configRoot?: string | null): void {
   const repoRoot = findRepoRoot(resolve(root));
-  const timeline = buildTimeline(root, repoRoot, config.bundle.include, config.bundle.exclude);
+  const excludes = [...config.bundle.exclude, ...agentExcludePatterns(root, config, configRoot)];
+  const timeline = buildTimeline(root, repoRoot, config.bundle.include, excludes);
   if (timeline === null) return; // non-git bundle or unreadable history — the feature hides
   atomicWrite(join(root, ".brainpick", "t1", "timeline.json"), canonicalJson(timeline as unknown as JsonValue));
 }
 
 /** The bundle as [bundle] include/exclude define it (spec/80) — the one scan every
  * tier and the freshness check share, so an excluded file is invisible everywhere at
- * once (raw material in a brain, say: greppable, never compiled). */
-function scanBundle(root: string, config: Config): Document[] {
-  return scan(root, config.bundle.include, config.bundle.exclude);
+ * once (raw material in a brain, say: greppable, never compiled). Configured `[agent]`
+ * persona/instructions files are excluded automatically. */
+function scanBundle(root: string, config: Config, configRoot?: string | null): Document[] {
+  const excludes = [...config.bundle.exclude, ...agentExcludePatterns(root, config, configRoot)];
+  return scan(root, config.bundle.include, excludes);
 }
 
 export async function runCompile(
@@ -161,20 +165,29 @@ export async function runCompile(
   full = false,
   only: readonly Tier[] | null = null,
   config: Config | null = null,
+  configRoot: string | null = null,
 ): Promise<CompileResult> {
+  let cfg: Config;
+  let cfgRoot: string | null;
+  if (config === null) {
+    cfgRoot = configRoot ? resolve(configRoot) : resolve(root);
+    [root, cfg] = resolveBundle(root);
+  } else {
+    cfg = config;
+    cfgRoot = configRoot ? resolve(configRoot) : null;
+  }
   const bp = join(root, ".brainpick");
-  const cfg = config ?? loadConfig(root);
   const wanted = new Set<Tier>(only ?? ["t1", "t2", "t3"]);
   if (wanted.size === 1 && wanted.has("t2")) return compileT2Only(bp, cfg);
   if (wanted.size === 1 && wanted.has("t3")) return compileT3Only(bp, cfg);
 
   const warnings: string[] = [];
-  let docs = scanBundle(root, cfg);
+  let docs = scanBundle(root, cfg, cfgRoot);
   const [indexText, diskIndex] = prospectiveIndex(root, docs);
   const indexChanged = indexText !== diskIndex;
   if (indexChanged) {
     atomicWrite(join(root, INDEX_FILE), indexText);
-    docs = scanBundle(root, cfg); // the bundle now includes the index as written
+    docs = scanBundle(root, cfg, cfgRoot); // the bundle now includes the index as written
   }
   // The generated skill tree (spec/20) is written like the index: before the
   // scan the artifacts derive from, so the manifest records it as written.
@@ -182,7 +195,7 @@ export async function runCompile(
   const treeChanged = treeRel !== null && treeText !== diskTree;
   if (treeChanged) {
     atomicWrite(join(root, treeRel!), treeText);
-    docs = scanBundle(root, cfg);
+    docs = scanBundle(root, cfg, cfgRoot);
   }
 
   const graph = buildGraph(docs);
@@ -292,7 +305,7 @@ export async function runCompile(
   atomicWrite(join(bp, "t1", "skills.json"), skillsText);
   atomicWrite(join(bp, "t1", "todos.json"), todosText);
   atomicWrite(join(bp, "t1", "conventions.json"), conventionsText);
-  writeTimeline(root, cfg); // advisory (spec/90) — rides along, never blocks
+  writeTimeline(root, cfg, cfgRoot); // advisory (spec/90) — rides along, never blocks
 
   // tier-status-only transitions rewrite the manifest without spending a seq
   const seq = oldManifest === null ? 1 : (oldManifest["seq"] as number) + (artifactsChanged ? 1 : 0);
@@ -442,14 +455,26 @@ async function compileT3Only(bp: string, config: Config): Promise<CompileResult>
  * model-free (spec/10). T2 staleness (vectors lagging the chunks) is reported
  * by `status`/`doctor` instead, so a missing embedding backend can never
  * block a commit. */
-export function checkFresh(root: string): Freshness {
+export function checkFresh(
+  root: string,
+  config: Config | null = null,
+  configRoot: string | null = null,
+): Freshness {
+  let cfg: Config;
+  let cfgRoot: string | null;
+  if (config === null) {
+    cfgRoot = configRoot ? resolve(configRoot) : resolve(root);
+    [root, cfg] = resolveBundle(root);
+  } else {
+    cfg = config;
+    cfgRoot = configRoot ? resolve(configRoot) : null;
+  }
   const bp = join(root, ".brainpick");
   if (readTextOrNull(join(bp, "manifest.json")) === null) {
     return { fresh: false, reason: "never compiled — run: brainpick compile" };
   }
 
-  const cfg = loadConfig(root);
-  const docs = scanBundle(root, cfg);
+  const docs = scanBundle(root, cfg, cfgRoot);
   const [indexText, diskIndex] = prospectiveIndex(root, docs);
   if (indexText !== diskIndex) {
     return { fresh: false, reason: "stale — run: brainpick compile" };

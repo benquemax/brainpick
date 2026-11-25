@@ -1,25 +1,10 @@
 /** `brainpick integrate <target>`: meet agents where they live. Ports integrate.py.
  *
- * Three targets, one family voice (mirrors henxels' `integrate`):
- *
- * - `claude-code`  — write the Agent Skill into the repo, then PRINT a paste-able
- *   graph-before-grep PreToolUse hook and the `claude mcp add` snippet (settings.json
- *   is never edited for you).
- * - `opencode`     — write the skill under OpenCode's convention, then PRINT the
- *   opencode.json MCP snippet.
- * - `agents-md`    — ensure an AGENTS.md exists (the one place integrate may create a
- *   file), install the brain-report markers if absent, and compile so the block fills.
- *
- * Every target also installs the brain ritual block (spec/20) into AGENTS.md when
- * one exists — pull and compile first, consult before grepping, record while
- * working, commit and push last — directly below the report block; `agents-md`
- * creates the file so the ritual always lands.
- *
- * The shipped Agent Skill (integrations/skill/SKILL.md, canonical) and the ritual
- * (integrations/ritual/RITUAL.md) ride inside the package; parity tests assert the
- * shipped copies are byte-identical to the canonicals.
+ * Every agent harness is registered as a self-contained module under `./harnesses/`
+ * (claude-code, claude-desktop, opencode, dsh, antigravity); `agents-md` is the
+ * harness-agnostic report + ritual target.
  */
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -30,19 +15,21 @@ import { runCompile } from "./compile/pipeline";
 import { REPORT_BEGIN_PREFIX, REPORT_END_MARKER } from "./compile/t1";
 import type { SkillRecord, SkillsArtifact } from "./compile/skills";
 import { findRepoRoot } from "./detect";
-import { mcpSnippets, Voice, type Print } from "./scaffold";
+import { getHarness, HARNESSES, skillDestinationOf, type HarnessAdapter } from "./harnesses";
+import { brainpickCommand, packageProjectDir, Voice, type Print } from "./scaffold";
 import { PACKAGE_ROOT } from "./version";
 
-export const TARGETS = ["claude-code", "opencode", "agents-md"] as const;
-export type Target = (typeof TARGETS)[number];
+export const TARGETS: readonly string[] = [...Object.keys(HARNESSES), "agents-md"];
+export type Target = string;
 
 const HENXELS_BEGIN = "<!-- henxels:begin -->";
 
 // harness -> where its Agent Skill lands, relative to the repo root
-export const SKILL_DESTINATIONS: Record<"claude-code" | "opencode", string> = {
-  "claude-code": join(".claude", "skills", "brainpick", "SKILL.md"),
-  opencode: join(".opencode", "skills", "brainpick", "SKILL.md"),
-};
+export const SKILL_DESTINATIONS: Record<string, string> = Object.fromEntries(
+  Object.values(HARNESSES)
+    .map((adapter) => [adapter.name, skillDestinationOf(adapter)] as const)
+    .filter((entry): entry is [string, string] => entry[1] !== null),
+);
 
 const MINIMAL_AGENTS = "# AGENTS.md\n\nWorking notes for agents in this repository.\n";
 export const REPORT_PLACEHOLDER =
@@ -50,8 +37,6 @@ export const REPORT_PLACEHOLDER =
   "_brainpick fills this block on the next `brainpick compile`._\n" +
   REPORT_END_MARKER;
 
-// The brain ritual block (spec/20 *The brain ritual block*): static text, versioned
-// by the canonical itself, installed by every integrate target, never generated.
 export const RITUAL_VERSION = 3;
 export const RITUAL_BEGIN_PREFIX = "<!-- brainpick:begin ritual (v";
 export const RITUAL_END_MARKER = "<!-- brainpick:end ritual -->";
@@ -98,8 +83,7 @@ export function ritualVersionIn(text: string): number | null {
 }
 
 /** Install (or refresh) the ritual block: directly below the report block when
- * there is one, else where the report would go (above henxels, else at the end).
- * An older version is replaced in place; the current one is left untouched. */
+ * there is one, else where the report would go (above henxels, else at the end). */
 export function installRitual(text: string): string {
   const block = renderRitualBlock().replace(/\n+$/, "");
   const m = RITUAL_BLOCK.exec(text);
@@ -120,8 +104,6 @@ export function installRitual(text: string): string {
   return text.replace(/\n+$/, "") + "\n\n" + block + "\n";
 }
 
-/** Apply the ritual to the repo's AGENTS.md; returns the text to write (null when
- * nothing is to be written). Harness targets never create the file — `agents-md` does. */
 function installRitualInto(voice: Voice, repo: string, dryRun: boolean, create: boolean): string | null {
   const agents = join(repo, "AGENTS.md");
   let text: string;
@@ -152,29 +134,6 @@ function ritualForHarness(voice: Voice, repo: string, dryRun: boolean): void {
   if (out !== null) writeFileSync(join(repo, "AGENTS.md"), out, "utf8");
 }
 
-/** A paste-able Claude Code PreToolUse fragment that nudges the agent toward the
- * brain before it greps — advisory (exit 0), never a block. */
-function graphBeforeGrepHook(): string {
-  const fragment = {
-    hooks: {
-      PreToolUse: [
-        {
-          matcher: "Grep|Glob",
-          hooks: [
-            {
-              type: "command",
-              command:
-                "echo 'brainpick: consult the brain first — brain_search " +
-                "or `brainpick search` before grepping' >&2",
-            },
-          ],
-        },
-      ],
-    },
-  };
-  return JSON.stringify(fragment, null, 2);
-}
-
 const STUB_TEMPLATE = `---
 {frontmatter}
 ---
@@ -195,15 +154,8 @@ function stemOf(path: string): string {
 
 const STUB_MARK = "This skill lives in the brain at";
 
-/** The pointer stub for one exported skill (spec/85 *Exported skills*): the
- * harness loads it on its trigger, the brain stays canonical. */
 export function renderSkillStub(skill: SkillRecord): string {
-  // split/join also flattens YAML line-break characters; the title fallback comes after
-  // the strip so a blank description cannot reach the stub (mirrors integrate.py).
   const description = (skill.description ?? "").split(/[\s\u0085\u001c-\u001f]+/).filter(Boolean).join(" ") || skill.title;
-  // stringify quotes only when needed: a bare `a: b` or `a #b` (or name `yes`) is
-  // invalid/mistyped YAML and the harness silently drops the skill. lineWidth 0 = no folding;
-  // version 1.1 makes `yes`/`on` get quoted, as PyYAML does.
   const frontmatter = stringifyYaml({ name: stemOf(skill.path), description }, { lineWidth: 0, version: "1.1" }).trimEnd();
   const fill: Record<string, string> = {
     frontmatter,
@@ -215,8 +167,6 @@ export function renderSkillStub(skill: SkillRecord): string {
   return STUB_TEMPLATE.replace(/\{(\w+)\}/g, (_m, key: string) => fill[key] ?? "");
 }
 
-/** The skills that declare `export: agent-skill`, from the compiled
- * t1/skills.json (path order) — empty when the bundle is uncompiled or a wiki. */
 export function exportedSkillStubs(root: string): SkillRecord[] {
   try {
     const data = JSON.parse(readFileSync(join(root, ".brainpick", "t1", "skills.json"), "utf8")) as SkillsArtifact;
@@ -226,12 +176,23 @@ export function exportedSkillStubs(root: string): SkillRecord[] {
   }
 }
 
-function skillsDirFor(repo: string, target: "claude-code" | "opencode", override?: string): string {
-  return override ?? dirname(dirname(join(repo, SKILL_DESTINATIONS[target])));
+const BRAINPICK_SKILL_PREFIX = "---\nname: brainpick\n";
+const EPHEMERAL_CACHE_MARKERS = ["uv/archive-v0", "_npx", "npm-cache"];
+
+function looksEphemeral(path: string): boolean {
+  const posix = path.replace(/\\/g, "/");
+  return EPHEMERAL_CACHE_MARKERS.some((marker) => posix.includes(marker));
+}
+
+function lstatOrNull(p: string) {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
 }
 
 function writeStubs(voice: Voice, root: string, skillsDir: string, dryRun: boolean): void {
-  // compile output sits under the bundle brainpick.toml points at, not under --root
   const bundle = resolve(root, loadConfig(root).bundle.root);
   for (const skill of exportedSkillStubs(bundle)) {
     const name = stemOf(skill.path);
@@ -244,9 +205,16 @@ function writeStubs(voice: Voice, root: string, skillsDir: string, dryRun: boole
       voice.step(`• write the exported skill stub ${dest}`);
       continue;
     }
-    const existed = existsSync(dest);
-    // skillsDir can point at a shared dir (~/.claude/skills): a SKILL.md without the
-    // stub's own sentence came from a person or another tool, so it is left alone.
+    const st = lstatOrNull(dest);
+    if (st?.isSymbolicLink()) {
+      voice.line("!", `exported skill ${skill.path} skipped — ${dest} is a symlink (not managed by brainpick); delete it to let brainpick manage it`);
+      continue;
+    }
+    if (st?.isDirectory()) {
+      voice.line("!", `exported skill ${skill.path} skipped — ${dest} is a directory; delete it to let brainpick manage it`);
+      continue;
+    }
+    const existed = Boolean(st?.isFile());
     if (existed && !readFileSync(dest, "utf8").includes(STUB_MARK)) {
       voice.line("!", `exported skill ${skill.path} skipped — ${dest} was not written by brainpick; delete it to let brainpick manage it`);
       continue;
@@ -257,18 +225,76 @@ function writeStubs(voice: Voice, root: string, skillsDir: string, dryRun: boole
   }
 }
 
-function writeSkill(skillsDir: string, dryRun: boolean): [string, boolean] {
+function installSkill(
+  voice: Voice,
+  skillsDir: string,
+  dryRun: boolean,
+  symlink: boolean,
+): [string, "ok" | "skipped" | "error"] {
   const dest = join(skillsDir, "brainpick", "SKILL.md");
-  const existed = existsSync(dest);
-  if (!dryRun) {
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, skillText(), "utf8");
+  const st = lstatOrNull(dest);
+  const isLink = Boolean(st?.isSymbolicLink());
+  const isDir = Boolean(st?.isDirectory());
+  const isFile = Boolean(st?.isFile());
+  const existed = isLink || isFile;
+
+  if (isDir) {
+    voice.line("✗", `skill: ${dest} is a directory — remove it before integrating`);
+    return [dest, "error"];
   }
-  return [dest, existed];
+
+  if (isFile) {
+    let existingText = "";
+    try {
+      existingText = readFileSync(dest, "utf8");
+    } catch {
+      existingText = "";
+    }
+    if (!existingText.replace(/\r\n/g, "\n").startsWith(BRAINPICK_SKILL_PREFIX)) {
+      voice.line("!", `skill: skipped ${dest} — not written by brainpick; delete it to let brainpick manage it`);
+      return [dest, "skipped"];
+    }
+  }
+
+  if (symlink) {
+    const src = skillPath();
+    if (looksEphemeral(src)) {
+      voice.line(
+        "!",
+        `skill: ${src} looks like an ephemeral package cache — the symlink may break when the cache is evicted (re-run without --link to copy)`,
+      );
+    }
+    if (dryRun) {
+      voice.line("✓", `skill: would link ${dest}`);
+      return [dest, "ok"];
+    }
+    try {
+      mkdirSync(dirname(dest), { recursive: true });
+      if (existed) unlinkSync(dest);
+      symlinkSync(src, dest, "file");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      voice.line(
+        "✗",
+        `skill: could not create symlink ${dest} → ${src} (${msg}) — re-run without --link to copy, or enable Developer Mode on Windows`,
+      );
+      return [dest, "error"];
+    }
+    voice.line("✓", `skill: ${existed ? "relinked" : "linked"} ${dest}`);
+    return [dest, "ok"];
+  }
+
+  if (dryRun) {
+    voice.line("✓", `skill: would write ${dest}`);
+    return [dest, "ok"];
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  if (isLink) unlinkSync(dest);
+  writeFileSync(dest, skillText(), "utf8");
+  voice.line("✓", `skill: ${existed ? "updated" : "wrote"} ${dest}`);
+  return [dest, "ok"];
 }
 
-/** Install the report markers above the henxels digest block when one exists,
- * else at the end — never disturbing hand-written content. */
 export function insertReportMarkers(text: string): string {
   if (text.includes(REPORT_BEGIN_PREFIX)) return text;
   const idx = text.indexOf(HENXELS_BEGIN);
@@ -278,41 +304,31 @@ export function insertReportMarkers(text: string): string {
   return text.replace(/\n+$/, "") + "\n\n" + REPORT_PLACEHOLDER + "\n";
 }
 
-function integrateClaudeCode(voice: Voice, root: string, repo: string, dryRun: boolean, override?: string): number {
-  const skillsDir = skillsDirFor(repo, "claude-code", override);
-  const [dest, existed] = writeSkill(skillsDir, dryRun);
-  const verb = dryRun ? "would write" : existed ? "updated" : "wrote";
-  voice.line("✓", `skill: ${verb} ${dest}`);
-  writeStubs(voice, root, skillsDir, dryRun);
+function integrateHarness(
+  adapter: HarnessAdapter,
+  voice: Voice,
+  root: string,
+  repo: string,
+  dryRun: boolean,
+  override: string | undefined,
+  symlink: boolean,
+): number {
+  const skillsDir = override ?? (adapter.defaultSkillsDir ? join(repo, adapter.defaultSkillsDir) : undefined);
+  if (symlink && skillsDir === undefined) {
+    voice.line("!", `--link has no effect for ${adapter.name} without --target DIR`);
+  }
+  if (skillsDir !== undefined) {
+    const [, status] = installSkill(voice, skillsDir, dryRun, symlink);
+    if (status === "error") return 1;
+    writeStubs(voice, root, skillsDir, dryRun);
+  }
   ritualForHarness(voice, repo, dryRun);
   if (dryRun) {
-    voice.step("• print the graph-before-grep PreToolUse hook and the `claude mcp add` snippet");
+    voice.step(`• ${adapter.dryRunSummary}`);
     return 0;
   }
   voice.raw();
-  voice.raw("Paste into .claude/settings.json (settings are never edited for you):");
-  voice.raw();
-  voice.raw(graphBeforeGrepHook());
-  voice.raw();
-  voice.raw(mcpSnippets(root));
-  return 0;
-}
-
-function integrateOpencode(voice: Voice, root: string, repo: string, dryRun: boolean, override?: string): number {
-  const skillsDir = skillsDirFor(repo, "opencode", override);
-  const [dest, existed] = writeSkill(skillsDir, dryRun);
-  const verb = dryRun ? "would write" : existed ? "updated" : "wrote";
-  voice.line("✓", `skill: ${verb} ${dest}`);
-  writeStubs(voice, root, skillsDir, dryRun);
-  ritualForHarness(voice, repo, dryRun);
-  if (dryRun) {
-    voice.step("• print the opencode.json MCP snippet");
-    return 0;
-  }
-  voice.raw();
-  voice.raw("Add the MCP server to opencode.json (merging JSON is left to you):");
-  voice.raw();
-  voice.raw(mcpSnippets(root));
+  voice.raw(adapter.renderInstructions(root, brainpickCommand(), packageProjectDir() !== null));
   return 0;
 }
 
@@ -349,20 +365,22 @@ async function integrateAgentsMd(voice: Voice, root: string, repo: string, dryRu
 
 export interface IntegrateOptions {
   dryRun?: boolean;
-  /** CLI `--target`: the skills dir `<name>/SKILL.md` lands in (claude-code, opencode). */
+  /** CLI `--target`: the skills dir `<name>/SKILL.md` lands in for harness targets. */
   skillsDir?: string;
+  /** CLI `--link`: symlink SKILL.md to the canonical skill instead of copying. */
+  symlink?: boolean;
   env?: NodeJS.ProcessEnv;
   print?: Print;
 }
 
 export async function runIntegrate(target: string, root: string, options: IntegrateOptions = {}): Promise<number> {
   const print = options.print ?? ((line: string) => console.log(line));
-  if (!(TARGETS as readonly string[]).includes(target)) {
+  if (!TARGETS.includes(target)) {
     print(`unknown target '${target}'; choose from ${TARGETS.join(", ")}`);
     return 1;
   }
-  if (options.skillsDir && target === "agents-md") {
-    print("--target only applies to claude-code and opencode (agents-md writes no skills)");
+  if ((options.skillsDir || options.symlink) && target === "agents-md") {
+    print("--target/--link do not apply to agents-md (agents-md writes no skills)");
     return 1;
   }
   const voice = new Voice(options.env ?? process.env, print);
@@ -386,7 +404,9 @@ export async function runIntegrate(target: string, root: string, options: Integr
     voice.raw(`dry run — nothing written. integrate ${target} would:`);
   }
 
-  if (target === "claude-code") return integrateClaudeCode(voice, resolved, repo, Boolean(options.dryRun), override);
-  if (target === "opencode") return integrateOpencode(voice, resolved, repo, Boolean(options.dryRun), override);
+  const adapter = getHarness(target);
+  if (adapter !== undefined) {
+    return integrateHarness(adapter, voice, resolved, repo, Boolean(options.dryRun), override, Boolean(options.symlink));
+  }
   return integrateAgentsMd(voice, resolved, repo, Boolean(options.dryRun));
 }

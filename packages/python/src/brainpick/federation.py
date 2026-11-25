@@ -414,7 +414,11 @@ class BrainSet:
             from brainpick.config import load_config
             from brainpick.serve.state import ServeState
 
-            state = ServeState(brain.root, load_config(brain.config_root or brain.root))
+            state = ServeState(
+                brain.root,
+                load_config(brain.config_root or brain.root),
+                config_root=brain.config_root,
+            )
             state.load()
             brain.state = state
         return brain.state
@@ -722,12 +726,13 @@ class HostRoot:
     hosts: list[str]
 
 
-def _host_files(home: Path) -> list[tuple[str, Path]]:
+def _host_files(home: Path, env: Mapping[str, str] | None = None) -> list[tuple[str, str, Path]]:
+    from brainpick.harnesses import host_config_specs
+
     return [
-        ("claude-code", home / ".claude.json"),
-        ("opencode", home / ".config" / "opencode" / "opencode.json"),
-        ("codex", home / ".codex" / "config.toml"),
-        ("cursor", home / ".cursor" / "mcp.json"),
+        (spec.host_name, spec.format, path)
+        for spec in host_config_specs()
+        for path in spec.config_paths(home, env)
     ]
 
 
@@ -759,20 +764,20 @@ def _mcp_root_of(argv: list[str]) -> str | None:
     return None
 
 
-def _servers_in(host: str, path: Path) -> list:
+def _servers_in(fmt: str, path: Path) -> list:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return []
     try:
-        if host == "codex":
+        if fmt == "codex":
             return list(tomllib.loads(text).get("mcp_servers", {}).values())
         data = json.loads(text)
     except (ValueError, TypeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
         return []
-    if host == "opencode":
+    if fmt == "opencode":
         return list((data.get("mcp") or {}).values())
     servers = list((data.get("mcpServers") or {}).values())
     for project in (data.get("projects") or {}).values():  # Claude Code per-project scope
@@ -781,18 +786,26 @@ def _servers_in(host: str, path: Path) -> list:
     return servers
 
 
+def _expand_home(raw: str, home: Path) -> Path:
+    if raw == "~":
+        return home
+    if raw.startswith("~/") or raw.startswith("~\\"):
+        return home / raw[2:]
+    return Path(raw).expanduser()
+
+
 def scan_hosts(env: Mapping[str, str] | None = None) -> list[HostRoot]:
     """Every distinct `brainpick mcp --root DIR` across the known host configs
     (spec/75), in discovery order. Pure read — never edits a host config."""
     env = os.environ if env is None else env
     home = Path(env.get("HOME", "~")).expanduser()
     found: dict[Path, list[str]] = {}
-    for host, path in _host_files(home):
-        for server in _servers_in(host, path):
+    for host, fmt, path in _host_files(home, env):
+        for server in _servers_in(fmt, path):
             raw = _mcp_root_of(_server_argv(server))
             if raw is None:
                 continue
-            root = Path(raw).expanduser()
+            root = _expand_home(raw, home)
             hosts = found.setdefault(root, [])
             if host not in hosts:
                 hosts.append(host)

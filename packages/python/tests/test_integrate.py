@@ -320,7 +320,7 @@ def test_integrate_agents_md_installs_the_ritual_below_the_report(repo, capsys):
     assert "ritual: already current" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("target", ["claude-code", "opencode", "dsh"])
+@pytest.mark.parametrize("target", ["claude-code", "claude-desktop", "opencode", "dsh", "antigravity"])
 def test_harness_targets_install_the_ritual_only_into_an_existing_agents_md(repo, target, capsys):
     root, bundle = repo
     assert run_integrate(target, bundle) == 0
@@ -418,5 +418,116 @@ def test_integrate_never_overwrites_a_skill_it_did_not_write(toml_repo, tmp_path
 
 
 def test_stub_flattens_yaml_line_break_characters():
-    fm = render_skill_stub({"path": "skills/x.md", "title": "X", "description": "a\x85b c"}).split("---", 2)[1]
+    fm = render_skill_stub({"path": "skills/x.md", "title": "X", "description": "a\x85b\u2028c"}).split("---", 2)[1]
     assert yaml.safe_load(fm)["description"] == "a b c"
+
+
+# -- modular harness registry: antigravity, claude-desktop, dsh, --link ------------
+
+
+def test_harness_registry_exposes_modular_adapters():
+    from brainpick.harnesses import HARNESSES, get_harness
+
+    for name in ("claude-code", "claude-desktop", "opencode", "dsh", "antigravity"):
+        adapter = get_harness(name)
+        assert adapter is not None and adapter.name == name
+        assert name in HARNESSES
+
+
+def test_integrate_antigravity_writes_skill_and_prints_mcp_and_hooks(toml_repo, capsys):
+    assert run_integrate("antigravity", toml_repo) == 0
+    skill = toml_repo / SKILL_DESTINATIONS["antigravity"]
+    assert skill.read_text(encoding="utf-8") == CANONICAL.read_text(encoding="utf-8")
+    assert (toml_repo / ".agents" / "skills" / "exported" / "SKILL.md").is_file()
+    out = capsys.readouterr().out
+    assert "mcp_config.json" in out
+    assert '"mcpServers"' in out
+    assert "hooks.json" in out
+    assert "SessionStart" in out and "PreToolUse" in out
+    assert "grep_search|find_by_name" in out
+    assert "printf '%s" in out
+    assert "decision" in out and "allow" in out
+
+
+def test_integrate_claude_desktop_skips_repo_skill_by_default_and_prints_config(toml_repo, tmp_path_factory, capsys):
+    assert run_integrate("claude-desktop", toml_repo) == 0
+    assert not (toml_repo / ".claude").exists()
+    out = capsys.readouterr().out
+    assert "claude_desktop_config.json" in out
+    assert '"mcpServers"' in out
+
+    # --link without --target warns clearly
+    assert run_integrate("claude-desktop", toml_repo, symlink=True) == 0
+    assert "--link has no effect" in capsys.readouterr().out
+
+    # With explicit --target, claude-desktop still writes the skill + stubs there.
+    target = tmp_path_factory.mktemp("desktop-skills")
+    assert run_integrate("claude-desktop", toml_repo, skills_dir=target) == 0
+    assert (target / "brainpick" / "SKILL.md").is_file()
+    assert (target / "exported" / "SKILL.md").is_file()
+
+
+def test_integrate_link_symlinks_skill_across_harnesses_and_guards_existing_files(repo, tmp_path_factory, capsys):
+    from brainpick.cli import main
+
+    root, bundle = repo
+    assert run_integrate("antigravity", bundle, symlink=True, dry_run=True) == 0
+    assert not (root / ".agents").exists()
+
+    assert main(["integrate", "antigravity", "--root", str(bundle), "--link"]) == 0
+    dest = root / SKILL_DESTINATIONS["antigravity"]
+    assert dest.is_symlink()
+    assert dest.resolve() == skill_path().resolve()
+    # Idempotent on re-run
+    assert run_integrate("antigravity", bundle, symlink=True) == 0
+    assert dest.is_symlink()
+
+    # agents-md rejects --link
+    assert run_integrate("agents-md", bundle, symlink=True) == 1
+    assert "--target/--link do not apply to agents-md" in capsys.readouterr().out
+
+    # Never overwrites a hand-written brainpick/SKILL.md (with or without --link)
+    custom_target = tmp_path_factory.mktemp("custom-skills")
+    hand = custom_target / "brainpick" / "SKILL.md"
+    hand.parent.mkdir(parents=True)
+    hand.write_text("# My custom hand-written skill\n", encoding="utf-8")
+    assert run_integrate("antigravity", bundle, skills_dir=custom_target, symlink=True) == 0
+    assert not hand.is_symlink()
+    assert hand.read_text(encoding="utf-8") == "# My custom hand-written skill\n"
+    assert "not written by brainpick" in capsys.readouterr().out
+
+    # Refuses to unlink a directory at brainpick/SKILL.md
+    dir_target = tmp_path_factory.mktemp("dir-skills")
+    (dir_target / "brainpick" / "SKILL.md").mkdir(parents=True)
+    assert run_integrate("antigravity", bundle, skills_dir=dir_target, symlink=True) == 1
+    assert "is a directory" in capsys.readouterr().out
+
+
+def test_integrate_stub_skips_dangling_symlink(toml_repo, tmp_path_factory, capsys):
+    outside = tmp_path_factory.mktemp("outside")
+    escape_target = outside / "outside-write.md"
+    stub_target = tmp_path_factory.mktemp("stub-skills")
+    dangling = stub_target / "exported" / "SKILL.md"
+    dangling.parent.mkdir(parents=True)
+    dangling.symlink_to(escape_target)
+    assert run_integrate("claude-code", toml_repo, skills_dir=stub_target) == 0
+    assert not escape_target.exists()
+    assert "is a symlink" in capsys.readouterr().out
+
+
+def test_antigravity_native_plugin_files_are_valid_json_and_hook_emits_valid_json():
+    import subprocess
+
+    plugin_dir = REPO_ROOT / "integrations" / "antigravity"
+    manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
+    mcp = json.loads((plugin_dir / "mcp_config.json").read_text(encoding="utf-8"))
+    hooks = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "brainpick"
+    assert "brainpick" in mcp["mcpServers"]
+    assert "brainpick" in hooks and "PreToolUse" in hooks["brainpick"]
+    pre_cmd = hooks["brainpick"]["PreToolUse"][0]["hooks"][0]["command"]
+    out = subprocess.check_output(["sh", "-c", pre_cmd], text=True)
+    payload = json.loads(out)
+    assert payload["decision"] == "allow"
+    assert "brain_search" in payload["reason"]
+

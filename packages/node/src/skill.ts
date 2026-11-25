@@ -6,9 +6,10 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 
+import { agentExcludePatterns } from "./agent-prompt";
 import { runCompile } from "./compile/pipeline";
 import { buildSkills, type SkillRecord } from "./compile/skills";
-import { loadConfig } from "./config";
+import { resolveBundle } from "./config";
 import { posixDirname, scan } from "./core/bundle";
 import { heldState } from "./query/mirrors";
 import { toJson } from "./query/present";
@@ -166,12 +167,14 @@ function isFile(path: string): boolean {
 /** Scaffold one compliant skill (spec/85) beside the existing ones, then compile
  * so the tree, the overview and the report already know it. */
 export async function skillNew(root: string, name: string, opts: SkillNewOptions = {}): Promise<SkillListOutput> {
-  const config = loadConfig(root);
-  const docs = scan(root, config.bundle.include, config.bundle.exclude);
-  const existing = buildSkills(docs, root).skills;
+  const configRoot = root;
+  const [bundleRoot, config] = resolveBundle(root);
+  const excludes = [...config.bundle.exclude, ...agentExcludePatterns(bundleRoot, config, configRoot)];
+  const docs = scan(bundleRoot, config.bundle.include, excludes);
+  const existing = buildSkills(docs, bundleRoot).skills;
   const directory = skillsDir(existing);
   const rel = directory ? `${directory}/${kebab(name)}.md` : `${kebab(name)}.md`;
-  const target = join(root, rel);
+  const target = join(bundleRoot, rel);
   if (existsSync(target)) return { err: `error: ${rel} already exists — edit it, or pick another name`, code: 1 };
 
   const warnings: string[] = [];
@@ -183,17 +186,17 @@ export async function skillNew(root: string, name: string, opts: SkillNewOptions
     if (!known.has(dep)) warnings.push(`warning: depends_on ${dep} is not a doc in this bundle — it will be a ghost`);
   }
   for (const tool of tools) {
-    if (!isFile(join(root, tool))) warnings.push(`warning: tool ${tool} does not exist yet under ${root}`);
+    if (!isFile(join(bundleRoot, tool))) warnings.push(`warning: tool ${tool} does not exist yet under ${bundleRoot}`);
   }
 
   const title = opts.title || name.trim();
   const description = opts.description || `Use when … (describe the trigger for ${title}).`;
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, renderSkill(title, description, dependsOn, tools, titles, directory), "utf8");
-  const result = await runCompile(root, false, null, config);
+  const result = await runCompile(bundleRoot, false, null, config, configRoot);
   for (const warning of result.warnings) warnings.push(`warning: ${warning}`);
   return {
-    out: `${rel}\nedit the Trigger, Steps and Tools sections; \`brainpick skill list --root ${root}\` shows it.`,
+    out: `${rel}\nedit the Trigger, Steps and Tools sections; \`brainpick skill list --root ${bundleRoot}\` shows it.`,
     err: warnings.length ? warnings.join("\n") : undefined,
     code: 0,
   };

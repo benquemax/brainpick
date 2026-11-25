@@ -4,14 +4,15 @@ about: concept
 title: Agent integrations
 description: How brainpick meets agents where they live — a shipped Agent Skill, one-command integrations for each harness, four CLI query mirrors, and an AGENTS.md brain report that teaches graph-before-grep.
 tags: [agents]
-timestamp: 2026-09-14T15:00:00Z
+timestamp: 2026-11-25T19:16:00+02:00
 ---
 
 # Agent integrations
 
 Compiling a brain is only half the job; the other half is making sure agents
-actually *use* it. Brainpick ships an **Agent Skill**, one-command **integrations**
-for the common harnesses, terminal **query mirrors** of the [MCP tools](mcp-tools.md),
+actually *use* it. Brainpick ships an **Agent Skill**, modular per-harness
+**integrations** (one small adapter module per host in `harnesses/` across both
+engines), terminal **query mirrors** of the [MCP tools](mcp-tools.md),
 and an opt-in **brain report** it writes into your `AGENTS.md` — so the first
 instinct becomes *ask the brain*, not *grep the files*.
 
@@ -35,11 +36,21 @@ the source of truth.
 ## The `integrate` command
 
 `brainpick integrate <target>` wires brainpick into a harness — additively, never
-editing settings for you:
+editing settings for you. Each harness lives in its own isolated adapter module
+under `harnesses/` (in both Python and Node), so adding a new host never tangles
+core integration or federation code:
 
-- **`claude-code`** writes the skill to `.claude/skills/brainpick/SKILL.md`, then
+- **`claude-code`** writes (or `--link` symlinks) the skill to `.claude/skills/brainpick/SKILL.md`, then
   prints a paste-able graph-before-grep `PreToolUse` hook and the `claude mcp add`
   snippet.
+- **`claude-desktop`** skips repo-local skills unless `--target` is passed, and
+  prints the OS-aware `claude_desktop_config.json` MCP snippet (single and federated).
+- **`dsh`** (DeepSeek Harness) writes the skill under `.claude/skills/` and prints
+  the `cordis.patch.yml` insert for `@deepseek-ai/dsh-mcp-client`.
+- **`antigravity`** writes (or `--link` symlinks) the skill under `.agents/skills/`
+  (or `--target ~/.gemini/config/skills`), prints the `~/.gemini/config/mcp_config.json`
+  snippet plus Antigravity `hooks.json` (`SessionStart` + `PreToolUse`), and points
+  at the native plugin bundle in `integrations/antigravity/`.
 - **`opencode`** writes the skill under `.opencode/skills/` and prints the
   `opencode.json` MCP server snippet.
 - **`agents-md`** ensures an `AGENTS.md` exists (the one place integrate may create a
@@ -61,6 +72,19 @@ snippets [onboarding](onboarding.md) hands out — which also teach the one-entr
 shape: register each brain once with [brainpick register](reference/cli/register.md),
 add a single user-scope `brainpick mcp` entry, and every registered brain plus
 the project the agent works in answers through it ([federation](federation.md)).
+
+## Config-level persona and always-on instructions (`[agent]`)
+
+Optional `[agent]` keys in `brainpick.toml` (`persona` and `instructions`) point
+at plain markdown files carrying the agent's identity and mandatory directives
+that must never be forgotten between turns. They are treated as pure
+configuration — never compiled, indexed, or vectorized — and silently skipped
+when absent. When present on disk, brainpick injects them automatically through
+the MCP server's `instructions` handshake (cortex first, plus active `here`
+overlay in federated mode), and every harness adapter prints its native
+include/symlink snippet (`~/.gemini/config/rules/` for Antigravity, `@path` for
+Claude Code, `instructions` array for OpenCode, profile/symlink for `dsh`, and
+automatic MCP `instructions` for Claude Desktop).
 
 ## The CLI query mirrors
 

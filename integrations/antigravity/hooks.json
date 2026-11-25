@@ -1,0 +1,21 @@
+{
+  "brainpick": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "printf '%s\\n' '{\"injectSteps\":[{\"systemMessage\":{\"systemMessage\":\"Consult the brainpick MCP tools (brain_overview, brain_search, brain_read) before grepping files or answering from memory.\"}}]}'"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "grep_search|find_by_name",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '%s\\n' '{\"decision\":\"allow\",\"reason\":\"brainpick: consult brain_search before grepping\"}'"
+          }
+        ]
+      }
+    ]
+  }
+}

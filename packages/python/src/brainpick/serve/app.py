@@ -157,12 +157,12 @@ def _http_write_refusal(config: Config, auth_configured: bool) -> str | None:
 
 
 def build_app(root: str | Path, config: Config | None = None) -> Starlette:
-    root = Path(root).resolve()
+    config_root = Path(root).resolve()
     if config is None:
-        config = load_config(root)
-    root = (root / config.bundle.root).resolve()
+        config = load_config(config_root)
+    root = (config_root / config.bundle.root).resolve()
 
-    state = ServeState(root, config)
+    state = ServeState(root, config, config_root=config_root)
     state.load()
 
     auth_provider = AuthProvider(root)

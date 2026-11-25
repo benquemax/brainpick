@@ -4,7 +4,7 @@ about: concept
 title: "Configuration reference"
 description: "Every brainpick.toml key with its default, type and allowed values, derived from config.py and the config spec — plus layering, env overrides and the auth file."
 tags: [config, spec]
-timestamp: 2026-09-13T12:30:00Z
+timestamp: 2026-11-25T20:15:00+02:00
 ---
 
 # Configuration reference
@@ -82,6 +82,11 @@ Pages are named by their dotted TOML path.
 - [brain.origin](reference/config/brain-origin.md)
 - [brain.audience](reference/config/brain-audience.md)
 - [brain.readers](reference/config/brain-readers.md)
+
+## agent
+
+- [agent.persona](reference/config/agent-persona.md)
+- [agent.instructions](reference/config/agent-instructions.md)
 
 ## Layering, overrides and auth
 

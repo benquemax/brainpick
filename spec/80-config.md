@@ -64,6 +64,10 @@ format = 0                      # brain-format version; 0 = not a brain
 origin = ""                     # canonical git URL — a lookup key, never the identity
 audience = "personal"           # personal | team | public — unknown values warn → personal
 readers = []                    # for team: the assumed readers, by handle or role
+
+[agent]                         # optional config-level persona + always-on instructions
+persona = ""                    # path to a persona markdown file (never compiled/indexed)
+instructions = ""               # path to an always-on instructions file (never compiled/indexed)
 ```
 
 Unknown keys are warnings, not errors (config written by a newer brainpick
@@ -277,6 +281,40 @@ Session cookie internals (both engines identical): value
 over the decimal expiry string; `Max-Age=43200; Path=/; HttpOnly;
 SameSite=Lax`. `POST /api/login` with no password configured → 400 with
 the enabling instruction.
+
+## `[agent]` — config-level persona and always-on instructions
+
+Some instructions must be present on every turn before the agent searches
+anything — identity, voice, hard safety boundaries, or standing project rules
+that must never be missed. `[agent]` declares two optional file paths:
+
+- `persona` (`BRAINPICK_AGENT_PERSONA`): identity / voice / character file.
+- `instructions` (`BRAINPICK_AGENT_INSTRUCTIONS`): standing always-on rules.
+
+Both keys are empty by default, and pointing at a path that does not exist on
+disk is silently ignored — zero friction until a user creates the file.
+
+**Pure configuration, never compiled knowledge.** Configured `[agent]` files are
+automatically excluded from bundle scanning (`t1/docs.jsonl`, `t1/graph.json`,
+`t1/timeline.json`, `index.md`, T2 vectors, and T3 graph) even when they reside
+inside `[bundle] root`. They are never indexed or vectorized.
+
+**Security boundary.** Paths configured in shared, committed `brainpick.toml`
+MUST resolve inside `config_root` (the directory holding `brainpick.toml`):
+`~`, absolute paths, `..` traversal, and symlinks whose real target escapes
+`config_root` are rejected with a warning. Paths outside `config_root` are
+permitted ONLY when set via machine-local `brainpick.local.toml` or the
+`BRAINPICK_AGENT_*` environment variables.
+
+**Injection and federated precedence.** Engines inject the existing files into
+the MCP server `instructions` handshake (single-brain and federated) and surface
+harness-native include/rule snippets in `brainpick integrate`:
+
+- Single brain: `persona` first, then `instructions`.
+- Federated set: cortex (`role = "cortex"` / `"user"`) first, followed by the
+  active `here` overlay (deduplicated by real path so a cortex that is also
+  `here` is never injected twice); other attached implants do not inject
+  `[agent]` prompts unless they are `here` or `cortex`.
 
 ## Model sections
 

@@ -316,7 +316,7 @@ describe("the brain ritual block (spec/20)", () => {
     expect(lines.join("\n")).toContain("ritual: already current");
   });
 
-  test.each(["claude-code", "opencode"])("%s installs it only into an existing AGENTS.md", async (target) => {
+  test.each(["claude-code", "claude-desktop", "opencode", "dsh", "antigravity"])("%s installs it only into an existing AGENTS.md", async (target) => {
     const { repo, bundle } = gitRepoWithBundle();
     const lines: string[] = [];
     expect(await runIntegrate(target, bundle, { print: (l) => lines.push(l) })).toBe(0);
@@ -424,10 +424,121 @@ describe("integrate root, target and YAML quoting", () => {
     expect(lines.join("\n")).toContain("not written by brainpick");
   });
 
-  test("skillsDir is rejected for agents-md", async () => {
+  test("skillsDir and symlink are rejected for agents-md", async () => {
     const lines: string[] = [];
     const code = await runIntegrate("agents-md", await tomlRepo(), { print: (l) => lines.push(l), skillsDir: tempDir() });
     expect(code).toBe(1);
-    expect(lines.join("\n")).toContain("--target only applies to claude-code and opencode");
+    expect(lines.join("\n")).toContain("--target/--link do not apply to agents-md");
+
+    lines.length = 0;
+    const linkCode = await runIntegrate("agents-md", await tomlRepo(), { print: (l) => lines.push(l), symlink: true });
+    expect(linkCode).toBe(1);
+    expect(lines.join("\n")).toContain("--target/--link do not apply to agents-md");
+  });
+});
+
+describe("modular harness adapters (dsh, antigravity, claude-desktop, --link)", () => {
+  test("dsh writes the skill under .claude/skills and prints cordis.patch.yml insert", async () => {
+    const { repo, bundle } = gitRepoWithBundle();
+    const lines: string[] = [];
+    expect(await runIntegrate("dsh", bundle, { print: (l) => lines.push(l) })).toBe(0);
+    expect(readFileSync(join(repo, SKILL_DESTINATIONS["dsh"]), "utf8")).toBe(readFileSync(CANONICAL, "utf8"));
+    const out = lines.join("\n");
+    expect(out).toContain("@deepseek-ai/dsh-mcp-client");
+    expect(out).toContain("cordis.patch.yml");
+    expect(out).toContain("serverName: brainpick");
+    expect(out).toContain(JSON.stringify(bundle));
+    expect(out).not.toContain("claude mcp add");
+  });
+
+  test("antigravity writes .agents/skills and prints mcp_config.json + hooks.json", async () => {
+    const repo = await tomlRepo();
+    const lines: string[] = [];
+    expect(await runIntegrate("antigravity", repo, { print: (l) => lines.push(l) })).toBe(0);
+    expect(readFileSync(join(repo, SKILL_DESTINATIONS["antigravity"]), "utf8")).toBe(readFileSync(CANONICAL, "utf8"));
+    expect(existsSync(join(repo, ".agents", "skills", "exported", "SKILL.md"))).toBe(true);
+    const out = lines.join("\n");
+    expect(out).toContain("mcp_config.json");
+    expect(out).toContain('"mcpServers"');
+    expect(out).toContain("hooks.json");
+    expect(out).toContain("SessionStart");
+    expect(out).toContain("grep_search|find_by_name");
+    expect(out).toContain("printf '%s");
+    expect(out).toContain("decision");
+    expect(out).toContain("allow");
+  });
+
+  test("antigravity native plugin hooks.json PreToolUse command emits valid JSON", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const hooks = JSON.parse(readFileSync(join(REPO_ROOT, "integrations", "antigravity", "hooks.json"), "utf8")) as {
+      brainpick: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> };
+    };
+    const cmd = hooks.brainpick.PreToolUse[0]!.hooks[0]!.command;
+    const stdout = execFileSync("sh", ["-c", cmd], { encoding: "utf8" });
+    const parsed = JSON.parse(stdout) as { decision: string; reason: string };
+    expect(parsed.decision).toBe("allow");
+    expect(parsed.reason).toContain("brain_search");
+  });
+
+  test("claude-desktop skips repo skills by default, warns on --link without --target, and prints claude_desktop_config.json", async () => {
+    const repo = await tomlRepo();
+    const lines: string[] = [];
+    expect(await runIntegrate("claude-desktop", repo, { print: (l) => lines.push(l) })).toBe(0);
+    expect(existsSync(join(repo, ".claude"))).toBe(false);
+    expect(lines.join("\n")).toContain("claude_desktop_config.json");
+
+    lines.length = 0;
+    expect(await runIntegrate("claude-desktop", repo, { print: (l) => lines.push(l), symlink: true })).toBe(0);
+    expect(lines.join("\n")).toContain("--link has no effect");
+
+    const target = tempDir();
+    expect(await runIntegrate("claude-desktop", repo, { ...silent, skillsDir: target })).toBe(0);
+    expect(existsSync(join(target, "brainpick", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(target, "exported", "SKILL.md"))).toBe(true);
+  });
+
+  test("symlink mode links SKILL.md and guards hand-written skills, directories, and dangling symlinks", async () => {
+    const { lstatSync, realpathSync, symlinkSync } = await import("node:fs");
+    const { repo, bundle } = gitRepoWithBundle();
+    expect(await runIntegrate("antigravity", bundle, { ...silent, symlink: true, dryRun: true })).toBe(0);
+    expect(existsSync(join(repo, ".agents"))).toBe(false);
+
+    expect(await runIntegrate("antigravity", bundle, { ...silent, symlink: true })).toBe(0);
+    const dest = join(repo, SKILL_DESTINATIONS["antigravity"]);
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+    expect(realpathSync(dest)).toBe(realpathSync(skillPath()));
+    // idempotent on re-run
+    expect(await runIntegrate("antigravity", bundle, { ...silent, symlink: true })).toBe(0);
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+
+    // Never overwrites a hand-written brainpick/SKILL.md
+    const customTarget = tempDir();
+    const hand = join(customTarget, "brainpick", "SKILL.md");
+    mkdirSync(dirname(hand), { recursive: true });
+    writeFileSync(hand, "# Hand-written custom skill\n", "utf8");
+    const lines: string[] = [];
+    expect(await runIntegrate("antigravity", bundle, { print: (l) => lines.push(l), skillsDir: customTarget, symlink: true })).toBe(0);
+    expect(lstatSync(hand).isSymbolicLink()).toBe(false);
+    expect(readFileSync(hand, "utf8")).toBe("# Hand-written custom skill\n");
+    expect(lines.join("\n")).toContain("not written by brainpick");
+
+    // Refuses to unlink a directory at brainpick/SKILL.md
+    const dirTarget = tempDir();
+    mkdirSync(join(dirTarget, "brainpick", "SKILL.md"), { recursive: true });
+    lines.length = 0;
+    expect(await runIntegrate("antigravity", bundle, { print: (l) => lines.push(l), skillsDir: dirTarget, symlink: true })).toBe(1);
+    expect(lines.join("\n")).toContain("is a directory");
+
+    // Exported stub skips a dangling symlink rather than following it
+    const toml = await tomlRepo();
+    const escapeTarget = join(tempDir(), "outside-write.md");
+    const stubTarget = tempDir();
+    const dangling = join(stubTarget, "exported", "SKILL.md");
+    mkdirSync(dirname(dangling), { recursive: true });
+    symlinkSync(escapeTarget, dangling);
+    lines.length = 0;
+    expect(await runIntegrate("claude-code", toml, { print: (l) => lines.push(l), skillsDir: stubTarget })).toBe(0);
+    expect(existsSync(escapeTarget)).toBe(false);
+    expect(lines.join("\n")).toContain("is a symlink");
   });
 });

@@ -16,6 +16,8 @@ import { parse as parseToml } from "smol-toml";
 import { AUTH_FILE, authActive, ensureGitignored, loadAuth } from "./auth";
 import { checkFresh, runCompile } from "./compile/pipeline";
 import { CONFIG_FILE, generateBundleId, isBrain, LOCAL_CONFIG_FILE, loadConfig } from "./config";
+import { renderDshSnippet } from "./harnesses/dsh";
+import { renderMcpSnippets } from "./harnesses/snippets";
 import {
   detectBundle,
   detectHenxels,
@@ -177,41 +179,12 @@ export function renderLocalConfig(backend: Backend): string {
     .replace("{model}", backend.model ?? "");
 }
 
-function indent(text: string, prefix = "    "): string {
-  return text
-    .split("\n")
-    .map((line) => prefix + line)
-    .join("\n");
+export function mcpSnippets(bundle: string): string {
+  return renderMcpSnippets(bundle, brainpickCommand(), packageProjectDir() !== null);
 }
 
-export function mcpSnippets(bundle: string): string {
-  const command = [...brainpickCommand(), "mcp", "--root", bundle];
-  const generic = { mcpServers: { brainpick: { command: command[0], args: command.slice(1) } } };
-  const opencode = { mcp: { brainpick: { type: "local", command, enabled: true } } };
-  const parts = [
-    "Hand these keys to your agents:",
-    "",
-    "  Claude Code",
-    `    claude mcp add brainpick -- ${command.join(" ")}`,
-    "",
-    "  any MCP host (stdio JSON)",
-    indent(JSON.stringify(generic, null, 2)),
-    "",
-    "  opencode (opencode.json)",
-    indent(JSON.stringify(opencode, null, 2)),
-  ];
-  if (packageProjectDir() !== null) {
-    parts.push("", `  ○ once published this shrinks to: npx brainpick mcp --root ${bundle}`);
-  }
-  parts.push(
-    "",
-    "  Several brains? Register each once and drop --root (spec/75):",
-    `    brainpick register ${bundle}          # this one`,
-    "    brainpick register ~/brain --user   # your personal brain (scope 'me')",
-    `    claude mcp add brainpick --scope user -- ${[...brainpickCommand(), "mcp"].join(" ")}`,
-    "  One entry fronts every registered brain plus the project you're in.",
-  );
-  return parts.join("\n");
+export function dshSnippet(bundle: string): string {
+  return renderDshSnippet(bundle, brainpickCommand(), packageProjectDir() !== null);
 }
 
 /** The freshness gate, paste-able into an existing contract — never applied for you. */
@@ -581,7 +554,12 @@ export async function runDoctor(root: string, options: DoctorOptions = {}): Prom
     }
   }
 
-  // bundle
+  // bundle — the one the config points at ([bundle] root, spec/80). The config
+  // layers were read from `configRoot` above, so keep that Config instead of re-reading
+  // it from the bundle, where it may not exist.
+  const configRoot = root;
+  const cfg = loadConfig(configRoot, env, () => undefined); // config problems already have their own line above
+  root = resolve(configRoot, cfg.bundle.root);
   const bundle = isDirectory(root) ? detectBundle(root) : { kind: "none", docs: 0, typed: 0 };
   if (bundle.kind === "okf") {
     emit("✓", `bundle: OKF (${bundle.docs} docs)`);
@@ -593,7 +571,7 @@ export async function runDoctor(root: string, options: DoctorOptions = {}): Prom
   }
 
   // artifacts
-  const verdict = checkFresh(root);
+  const verdict = checkFresh(root, cfg, configRoot);
   if (verdict.fresh) {
     const manifest = JSON.parse(readFileSync(join(root, ".brainpick", "manifest.json"), "utf8")) as {
       seq: number;
@@ -626,7 +604,7 @@ export async function runDoctor(root: string, options: DoctorOptions = {}): Prom
   }
 
   // T2 vectors: store installed, backend configured, tier state (spec/30) — optional, never ✗
-  const embedding = loadConfig(root, env, () => undefined).models.embedding; // config problems already have their own line above
+  const embedding = cfg.models.embedding;
   let tiers: Record<string, unknown> = {};
   try {
     const manifest = JSON.parse(readFileSync(join(root, ".brainpick", "manifest.json"), "utf8")) as Record<

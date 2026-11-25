@@ -37,7 +37,7 @@ export function bundleFilter(root: string): (path: string) => boolean {
 export async function recompileAndBroadcast(state: ServeState): Promise<CompileResult> {
   let result: CompileResult;
   try {
-    result = await runCompile(state.root, false, null, state.config);
+    result = await runCompile(state.root, false, null, state.config, state.configRoot);
   } catch (error) {
     state.broadcastStatus("failed", state.seq);
     throw error;

@@ -16,7 +16,7 @@ compiles the brain, and wires itself to it. Paste this to the agent:
 > \`uvx henxels init --template brainpick-brain\` for a brain (an agent's
 > memory in \`_brain/\`) or \`uvx henxels init --template okf-llm-wiki\` for a
 > plain wiki (\`_wiki/\`); then run \`brainpick init\` again. Then run
-> \`brainpick integrate claude-code\` (or \`opencode\`, \`dsh\`, or \`agents-md\`)
+> \`brainpick integrate claude-code\` (or \`claude-desktop\`, \`opencode\`, \`dsh\`, \`antigravity\`, or \`agents-md\`)
 > to install the Agent Skill, print the MCP snippet — wire it into the harness
 > config — and install the brain ritual in AGENTS.md: pull and compile at
 > session start, consult the brain before answering, commit and push before
@@ -156,8 +156,16 @@ export const validate = async () => {
       throw new Error(`Quick start documents ${flag} but the CLI source does not define it`);
     }
   }
-  for (const target of ['claude-code', 'opencode', 'agents-md']) {
-    if (!cli.includes(target)) {
+  const integrateSource = [
+    cli,
+    fs.readFileSync(path.join(root, 'packages', 'python', 'src', 'brainpick', 'integrate.py'), 'utf-8'),
+    ...fs
+      .readdirSync(path.join(root, 'packages', 'python', 'src', 'brainpick', 'harnesses'))
+      .filter((f) => f.endsWith('.py'))
+      .map((f) => fs.readFileSync(path.join(root, 'packages', 'python', 'src', 'brainpick', 'harnesses', f), 'utf-8')),
+  ].join('\n');
+  for (const target of ['claude-code', 'claude-desktop', 'opencode', 'dsh', 'antigravity', 'agents-md']) {
+    if (!integrateSource.includes(target)) {
       throw new Error(`Quick start offers integrate target "${target}" but the CLI does not`);
     }
   }

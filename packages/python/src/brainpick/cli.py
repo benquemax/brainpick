@@ -45,14 +45,16 @@ def _print_t3_summary(result: CompileResult) -> None:
 def _cmd_compile(args: argparse.Namespace) -> int:
     from brainpick.config import resolve_bundle
 
+    config_root = Path(args.root).resolve()
     root, config = resolve_bundle(args.root)  # --root may be a repo root above the bundle (spec/80)
     if args.check_fresh:
-        verdict = check_fresh(root, config)
+        verdict = check_fresh(root, config, config_root=config_root)
         print("fresh" if verdict.fresh else verdict.reason)
         return 0 if verdict.fresh else 1
 
     only = (args.only,) if args.only else None
-    result = run_compile(root, full=args.full, only=only, config=config, sample=args.sample)
+    result = run_compile(root, full=args.full, only=only, config=config, sample=args.sample,
+                         config_root=config_root)
     if result.changed:
         _print_compiled(result)
     else:
@@ -69,7 +71,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         print(f"watching {root} — Ctrl-C stops", flush=True)
         for _changes in watch_sync(root, watch_filter=source_filter(root), step=DEBOUNCE_MS,
                                    raise_interrupt=False):
-            result = run_compile(root, only=only, config=config)
+            result = run_compile(root, only=only, config=config, config_root=config_root)
             if result.changed:
                 _print_compiled(result)
             _print_warnings(result)
@@ -227,8 +229,8 @@ def _emit_uncompiled(instruction: str, as_json: bool) -> int:
     return 0
 
 
-def _note_if_stale(root: Path, config) -> None:
-    if not check_fresh(root, config).fresh:
+def _note_if_stale(root: Path, config, config_root: Path | None = None) -> None:
+    if not check_fresh(root, config, config_root=config_root).fresh:
         print(f"note: the brain is stale — run: brainpick compile --root {root}", file=sys.stderr)
 
 
@@ -236,11 +238,12 @@ def _query_setup(args: argparse.Namespace):
     """Shared prelude for the four query mirrors: resolve, load, warn if stale."""
     from brainpick.config import resolve_bundle
 
+    config_root = Path(args.root).resolve()
     root, config = resolve_bundle(args.root)
     state, instruction = _held_state(root, config)
     if state is None:
         return None, _emit_uncompiled(instruction, args.json)
-    _note_if_stale(root, config)
+    _note_if_stale(root, config, config_root=config_root)
     return state, 0
 
 
@@ -311,13 +314,16 @@ def _cmd_skill_list(args: argparse.Namespace) -> int:
 def _cmd_skill_new(args: argparse.Namespace) -> int:
     """Scaffold one compliant skill (spec/85) beside the existing ones, then
     compile so the tree, the overview and the report already know it."""
+    from brainpick.agent_prompt import agent_exclude_patterns
     from brainpick.compile.skills import build_skills
     from brainpick.config import resolve_bundle
     from brainpick.core.bundle import scan
     from brainpick.skill_cmd import kebab, render_skill, skills_dir
 
+    config_root = Path(args.root).resolve()
     root, config = resolve_bundle(args.root)
-    docs = scan(root, include=tuple(config.bundle.include), exclude=tuple(config.bundle.exclude))
+    excludes = (*config.bundle.exclude, *agent_exclude_patterns(root, config, config_root))
+    docs = scan(root, include=tuple(config.bundle.include), exclude=excludes)
     existing = build_skills(docs, root)["skills"]
     directory = skills_dir(root, existing)
     rel = f"{directory}/{kebab(args.name)}.md" if directory else f"{kebab(args.name)}.md"
@@ -341,7 +347,7 @@ def _cmd_skill_new(args: argparse.Namespace) -> int:
     text = render_skill(title, description, list(args.depends_on), list(args.tool), titles, directory)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
-    result = run_compile(root, config=config)
+    result = run_compile(root, config=config, config_root=config_root)
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     print(f"{rel}")
@@ -352,7 +358,13 @@ def _cmd_skill_new(args: argparse.Namespace) -> int:
 def _cmd_integrate(args: argparse.Namespace) -> int:
     from brainpick.integrate import run_integrate
 
-    return run_integrate(args.target, Path(args.root), dry_run=args.dry_run, skills_dir=args.skills_dir)
+    return run_integrate(
+        args.target,
+        Path(args.root),
+        dry_run=args.dry_run,
+        skills_dir=args.skills_dir,
+        symlink=args.link,
+    )
 
 
 def connectable_host(host: str) -> str:
@@ -527,12 +539,12 @@ def _register_from_hosts(args: argparse.Namespace, registry, env, shown_alias) -
     Never edits a host config."""
     from brainpick.config import resolve_bundle
     from brainpick.federation import entry_root, load_registry, register_brain, scan_hosts
+    from brainpick.harnesses import host_config_labels
     from brainpick.scaffold import brainpick_command
 
     found = scan_hosts(env)
     if not found:
-        print("no per-project `brainpick mcp --root` entries found in ~/.claude.json, "
-              "opencode.json, ~/.codex/config.toml or ~/.cursor/mcp.json — nothing to migrate")
+        print(f"no per-project `brainpick mcp --root` entries found in {host_config_labels()} — nothing to migrate")
         return 0
     existing = {entry_root(e, env) for e in load_registry(registry)}
     label = "dry run — would register" if args.dry_run else "registered"
@@ -685,13 +697,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--json", action="store_true", help="print the raw server response as JSON")
     p_show.set_defaults(func=_cmd_show)
 
+    from brainpick.integrate import TARGETS
+
     p_integrate = sub.add_parser("integrate", help="install brainpick into an agent harness (skill, MCP, report)")
     p_integrate.add_argument("target", metavar="<target>",
-                             help="the harness to wire up: claude-code | opencode | agents-md | dsh")
+                             help=f"the harness to wire up: {' | '.join(TARGETS)}")
     p_integrate.add_argument("--root", default=".", help="where brainpick.toml lives — the repo root, not the bundle it points at (default: current directory)")
     p_integrate.add_argument("--target", dest="skills_dir", metavar="DIR",
                              help="skills directory to write <name>/SKILL.md into, e.g. ~/.claude/skills "
                                   "(default: the harness's repo-level skills dir)")
+    p_integrate.add_argument("--link", action="store_true",
+                             help="symlink SKILL.md to the canonical skill instead of copying")
     p_integrate.add_argument("--dry-run", action="store_true",
                              help="print what integrate would do without writing anything")
     p_integrate.set_defaults(func=_cmd_integrate)

@@ -9,13 +9,14 @@
  */
 import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
 
 import { parse as parseToml } from "smol-toml";
 
-import { generateBundleId, loadConfig } from "./config";
+import { generateBundleId, loadConfig, resolveBundle } from "./config";
 import { atomicWrite } from "./core/fs";
 import { findRepoRoot } from "./detect";
+import { hostConfigLabels, hostConfigSpecs, type HostConfigFormat } from "./harnesses";
 import { brainpickCommand } from "./scaffold";
 import type { DocRecord } from "./compile/t1";
 import { resolveDoc, resolveDocExact, resolveDocFuzzy, ServeState } from "./serve/state";
@@ -92,7 +93,7 @@ export function qualify(alias: string, path: string): string {
 /** spec/105: the brain:// link for a doc in a brain — null when the bundle has no id. */
 export function brainLinkFor(brain: Brain, rel: string): string | null {
   try {
-    const id = loadConfig(brain.root).bundle.id;
+    const id = loadConfig(brain.configRoot ?? brain.root).bundle.id;
     if (!id) return null;
     return `brain://${brain.alias}-${id}/${rel}`;
   } catch {
@@ -244,16 +245,25 @@ function isDir(path: string): boolean {
   }
 }
 
+function expandHome(raw: string, home: string): string {
+  if (raw === "~") return home;
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) return join(home, raw.slice(2));
+  return raw;
+}
+
+/** The repo (or daemon clone) a registry entry points at — where its
+ * brainpick.toml lives, one level above a `bundle_path` bundle. */
+function entryBase(entry: RegistryEntry, env: Env = process.env): string {
+  const repo = entry.repo;
+  const home = env["HOME"] ?? homedir();
+  return isLocalRepo(repo) ? expandHome(repo, home) : join(dataDir(env), "brains", entry.id);
+}
+
 /** Where a registry entry's bundle lives on THIS machine: a local repo directly,
  * a remote one from its daemon clone — null when that clone does not exist
  * (federation never clones). */
 export function entryRoot(entry: RegistryEntry, env: Env = process.env): string | null {
-  const repo = entry.repo;
-  const base = isLocalRepo(repo)
-    ? repo.startsWith("~")
-      ? join(homedir(), repo.slice(1))
-      : repo
-    : join(dataDir(env), "brains", entry.id);
+  const base = entryBase(entry, env);
   const root = entry.bundle_path ? join(base, entry.bundle_path) : base;
   const resolved = canonical(root);
   return isDir(resolved) ? resolved : null;
@@ -293,7 +303,7 @@ export function registerBrain(root: string, path: string = registryPath(), optio
   while (usedPorts.has(port)) port += 1;
   const entry: RegistryEntry = existing
     ? { ...existing }
-    : { id: bundleId(resolved), repo, bundle_path: bundlePath, port, enabled: true, host: DEFAULT_HOST };
+    : { id: bundleId(repo), repo, bundle_path: bundlePath, port, enabled: true, host: DEFAULT_HOST };
   if (options.alias) entry.alias = slugifyAlias(options.alias);
   const role = options.role ?? (options.user ? CORTEX : null); // --user is the deprecated --cortex
   if (role) {
@@ -334,15 +344,31 @@ export function isBundleRoot(path: string): boolean {
   return isDir(join(path, ".brainpick"));
 }
 
-/** The nearest ancestor-or-self of cwd that is a bundle root (spec/75). */
-export function discoverHere(cwd: string): string | null {
+/** (bundle root, config root) for `here`, or null. The config root is where
+ * brainpick.toml lives; it equals the bundle root unless [bundle] root points
+ * below it. */
+export function discoverHereWithConfig(cwd: string): [string, string] | null {
   let candidate = canonical(cwd);
   for (;;) {
-    if (isBundleRoot(candidate)) return candidate;
+    try {
+      if (statSync(join(candidate, "brainpick.toml")).isFile()) {
+        const [bundle] = resolveBundle(candidate);
+        return [canonical(bundle), candidate];
+      }
+    } catch {
+      /* not here */
+    }
+    if (isDir(join(candidate, ".brainpick"))) return [candidate, candidate];
     const parent = dirname(candidate);
     if (parent === candidate) return null;
     candidate = parent;
   }
+}
+
+/** The nearest ancestor-or-self of cwd that is a bundle root (spec/75). */
+export function discoverHere(cwd: string): string | null {
+  const found = discoverHereWithConfig(cwd);
+  return found ? found[0] : null;
 }
 
 export interface BrainInit {
@@ -351,6 +377,7 @@ export interface BrainInit {
   role?: string | null;
   here?: boolean;
   access?: string;
+  configRoot?: string | null;
 }
 
 export class Brain {
@@ -359,6 +386,7 @@ export class Brain {
   readonly role: string | null;
   readonly here: boolean;
   readonly access: string;
+  readonly configRoot: string | null;
   state: ServeState | null = null;
 
   constructor(init: BrainInit) {
@@ -367,6 +395,7 @@ export class Brain {
     this.role = init.role ?? null;
     this.here = init.here ?? false;
     this.access = normalizeAccess(init.access);
+    this.configRoot = init.configRoot ? canonical(init.configRoot) : null;
   }
 
   get loaded(): boolean {
@@ -429,7 +458,8 @@ export class BrainSet {
   /** The brain's ServeState — compiled if stale, loaded once, then held. */
   async stateFor(brain: Brain): Promise<ServeState> {
     if (brain.state === null) {
-      const state = new ServeState(brain.root, loadConfig(brain.root));
+      const cfgRoot = brain.configRoot ?? brain.root;
+      const state = new ServeState(brain.root, loadConfig(cfgRoot), brain.configRoot);
       await state.load();
       brain.state = state;
     }
@@ -577,13 +607,17 @@ export function resolveBrainSet(roots: string[], options: ResolveOptions = {}): 
     return new BrainSet(
       roots.map((arg) => {
         const [alias, path] = parseRootArg(arg);
-        const root = canonical(cwd, path);
-        return new Brain({ alias, root, here: root === hereRoot });
+        const configRoot = canonical(cwd, path);
+        const [bundle] = resolveBundle(configRoot, env);
+        const root = canonical(bundle);
+        return new Brain({ alias, root, here: root === hereRoot, configRoot });
       }),
     );
   }
 
-  const here = discoverHere(cwd);
+  const found = discoverHereWithConfig(cwd);
+  const here = found ? found[0] : null;
+  const hereConfig = found ? found[1] : null;
   const brains: Brain[] = [];
   for (const entry of loadRegistry(options.registryPath ?? registryPath(env))) {
     if (entry.enabled === false) continue;
@@ -592,9 +626,20 @@ export function resolveBrainSet(roots: string[], options: ResolveOptions = {}): 
     // a registry brain whose root contains cwd IS here (spec/75) — marker or not
     const isHere = here === null ? isWithin(cwd, root) : root === here || isWithin(here, root);
     const alias = entry.alias || aliasForRepo(entry.repo);
-    brains.push(new Brain({ alias, root, role: entry.role ?? null, here: isHere, access: entry.access }));
+    brains.push(
+      new Brain({
+        alias,
+        root,
+        role: entry.role ?? null,
+        here: isHere,
+        access: entry.access,
+        configRoot: entryBase(entry, env),
+      }),
+    );
   }
-  if (here !== null && !brains.some((b) => b.here)) brains.unshift(new Brain({ alias: null, root: here, here: true }));
+  if (here !== null && !brains.some((b) => b.here)) {
+    brains.unshift(new Brain({ alias: null, root: here, here: true, configRoot: hereConfig }));
+  }
   if (brains.length === 0) return new BrainSet([new Brain({ alias: null, root: cwd, here: true })]);
   const rank = (b: Brain) => (b.here ? 0 : isCortex(b.role) ? 1 : 2);
   const ordered = brains.map((b, i) => [b, i] as const).sort((x, y) => rank(x[0]) - rank(y[0]) || x[1] - y[1]);
@@ -777,13 +822,14 @@ export interface HostRoot {
   hosts: string[];
 }
 
-function hostFiles(home: string): Array<[string, string]> {
-  return [
-    ["claude-code", join(home, ".claude.json")],
-    ["opencode", join(home, ".config", "opencode", "opencode.json")],
-    ["codex", join(home, ".codex", "config.toml")],
-    ["cursor", join(home, ".cursor", "mcp.json")],
-  ];
+function hostFiles(home: string, env: Env = process.env): Array<[string, HostConfigFormat, string]> {
+  const entries: Array<[string, HostConfigFormat, string]> = [];
+  for (const spec of hostConfigSpecs()) {
+    for (const path of spec.configPaths(home, env)) {
+      entries.push([spec.hostName, spec.format, path]);
+    }
+  }
+  return entries;
 }
 
 /** The command line of one MCP server entry: `command` string + `args`, or a
@@ -814,7 +860,7 @@ function values(obj: unknown): unknown[] {
   return typeof obj === "object" && obj !== null ? Object.values(obj as Record<string, unknown>) : [];
 }
 
-function serversIn(host: string, path: string): unknown[] {
+function serversIn(fmt: HostConfigFormat, path: string): unknown[] {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -823,14 +869,14 @@ function serversIn(host: string, path: string): unknown[] {
   }
   let data: unknown;
   try {
-    data = host === "codex" ? parseToml(text) : JSON.parse(text);
+    data = fmt === "codex" ? parseToml(text) : JSON.parse(text);
   } catch {
     return [];
   }
   if (typeof data !== "object" || data === null) return [];
   const d = data as Record<string, unknown>;
-  if (host === "codex") return values(d["mcp_servers"]);
-  if (host === "opencode") return values(d["mcp"]);
+  if (fmt === "codex") return values(d["mcp_servers"]);
+  if (fmt === "opencode") return values(d["mcp"]);
   const servers = values(d["mcpServers"]);
   for (const project of values(d["projects"])) {
     // Claude Code per-project scope
@@ -846,11 +892,13 @@ function serversIn(host: string, path: string): unknown[] {
 export function scanHosts(env: Env = process.env): HostRoot[] {
   const home = env["HOME"] ?? homedir();
   const found = new Map<string, string[]>();
-  for (const [host, path] of hostFiles(home)) {
-    for (const server of serversIn(host, path)) {
+  for (const [host, fmt, path] of hostFiles(home, env)) {
+    for (const server of serversIn(fmt, path)) {
       const raw = mcpRootOf(serverArgv(server));
       if (raw === null) continue;
-      const root = raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;
+      const expanded = expandHome(raw, home);
+      const norm = normalize(expanded);
+      const root = /^[A-Za-z]:\\$/.test(norm) ? norm : norm.replace(/[/\\]+$/, "") || norm;
       const hosts = found.get(root) ?? [];
       if (!hosts.includes(host)) hosts.push(host);
       found.set(root, hosts);
@@ -867,8 +915,7 @@ function registerFromHosts(registry: string, options: RegisterRunOptions, print:
   const found = scanHosts(env);
   if (found.length === 0) {
     print(
-      "no per-project `brainpick mcp --root` entries found in ~/.claude.json, " +
-        "opencode.json, ~/.codex/config.toml or ~/.cursor/mcp.json — nothing to migrate",
+      `no per-project \`brainpick mcp --root\` entries found in ${hostConfigLabels()} — nothing to migrate`,
     );
     return 0;
   }
@@ -877,7 +924,8 @@ function registerFromHosts(registry: string, options: RegisterRunOptions, print:
   let registered = 0;
   for (const item of found) {
     const via = item.hosts.join(", ");
-    const root = canonical(item.root);
+    const [bundle] = resolveBundle(item.root, env);
+    const root = canonical(bundle);
     if (existing.has(root)) {
       print(`  already registered ${root} (${via})`);
       continue;
@@ -905,7 +953,7 @@ function registerFromHosts(registry: string, options: RegisterRunOptions, print:
       `\nreplace the per-project entries with ONE user-scope entry:\n` +
         `  claude mcp add brainpick --scope user -- ${cmd} mcp\n` +
         "(the old --root entries keep working until you remove them; " +
-        "brainpick register ~/brain --user marks your personal brain.)",
+        "brainpick register ~/brain --cortex marks the agent's own brain.)",
     );
   }
   return 0;
@@ -935,7 +983,8 @@ export function runRegister(path: string | null, options: RegisterRunOptions = {
     print(`registry: ${registry}`);
     return 0;
   }
-  const root = canonical(path);
+  const [bundleRoot] = resolveBundle(path, options.env);
+  const root = canonical(bundleRoot);
   if (options.remove) {
     if (unregisterBrain(root, registry)) {
       print(`removed ${root} from ${registry}`);

@@ -8,7 +8,7 @@
 import type { WhatsNewNotice } from "../releases";
 import type { UpdateNotice } from "../update";
 import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { ConventionRecord } from "../compile/conventions";
 import type { SkillRecord } from "../compile/skills";
@@ -335,6 +335,7 @@ function loadSkills(bp: string): SkillRecord[] {
 export class ServeState {
   readonly root: string;
   readonly config: Config;
+  readonly configRoot: string | null;
   graph: Graph = { edges: [], ghosts: [], islands: [], nodes: [], stats: {} as Graph["stats"], tags: {} };
   skills: SkillRecord[] = [];
   todos: TodoRecord[] = [];
@@ -361,9 +362,10 @@ export class ServeState {
    */
   private manifestStamp: string | null = null;
 
-  constructor(root: string, config: Config) {
+  constructor(root: string, config: Config, configRoot?: string | null) {
     this.root = root;
     this.config = config;
+    this.configRoot = configRoot ? resolve(configRoot) : null;
     this.watching = Boolean(config.serve.watch);
   }
 
@@ -371,7 +373,7 @@ export class ServeState {
 
   /** Compile if stale (a serve is a compile), then hold the artifacts. */
   async load(): Promise<void> {
-    const result = await runCompile(this.root, false, null, this.config);
+    const result = await runCompile(this.root, false, null, this.config, this.configRoot);
     this.update = result.update ?? null;
     this.whatsNew = result.whats_new ?? null;
     if (result.changed) this.applyCompileResult(result);

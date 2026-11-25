@@ -181,69 +181,17 @@ def render_local_config(backend: Backend) -> str:
     )
 
 
-def _indent(text: str, prefix: str = "    ") -> str:
-    return "\n".join(prefix + line for line in text.splitlines())
-
-
 def mcp_snippets(bundle: Path) -> str:
-    command = brainpick_command() + ["mcp", "--root", str(bundle)]
-    generic = {"mcpServers": {"brainpick": {"command": command[0], "args": command[1:]}}}
-    opencode = {"mcp": {"brainpick": {"type": "local", "command": command, "enabled": True}}}
-    parts = [
-        "Hand these keys to your agents:",
-        "",
-        "  Claude Code",
-        f"    claude mcp add brainpick -- {' '.join(command)}",
-        "",
-        "  any MCP host (stdio JSON)",
-        _indent(json.dumps(generic, indent=2)),
-        "",
-        "  opencode (opencode.json)",
-        _indent(json.dumps(opencode, indent=2)),
-    ]
-    if _package_project_dir() is not None:
-        parts += ["", f"  ○ once published this shrinks to: uvx brainpick mcp --root {bundle}"]
-    parts += [
-        "",
-        "  Several brains? Register each once and drop --root (spec/75):",
-        f"    brainpick register {bundle}          # this one",
-        "    brainpick register ~/brain --user   # your personal brain (scope 'me')",
-        f"    claude mcp add brainpick --scope user -- {' '.join(brainpick_command() + ['mcp'])}",
-        "  One entry fronts every registered brain plus the project you're in.",
-    ]
-    return "\n".join(parts)
+    from brainpick.harnesses.snippets import render_mcp_snippets
+
+    return render_mcp_snippets(bundle, brainpick_command(), dev_hint=_package_project_dir() is not None)
 
 
 def dsh_snippet(bundle: Path) -> str:
-    """The DeepSeek Harness (dsh) wiring: an insert entry for the web profile's
-    `cordis.patch.yml` that mounts brainpick through `@deepseek-ai/dsh-mcp-client`
-    as a stdio server. dsh has no `claude mcp add` equivalent — a server is a
-    config row, so we print the exact row with the resolved absolute root."""
-    command = brainpick_command() + ["mcp", "--root", str(bundle)]
-    entry = (
-        "    - id: mcp-brainpick\n"
-        "      name: '@deepseek-ai/dsh-mcp-client'\n"
-        "      config:\n"
-        "        serverName: brainpick\n"
-        "        transport: stdio\n"
-        f"        command: {command[0]}\n"
-        f"        args: {json.dumps(command[1:])}\n"
-        "        failOnStartupError: false"
-    )
-    parts = [
-        "Wire brainpick into DeepSeek Harness (dsh):",
-        "",
-        "  Add this insert entry to your web profile's cordis.patch.yml",
-        "  (~/.dsh/profiles/web/cordis.patch.yml), then restart the service",
-        "  (e.g. systemctl --user restart dsh.service) and hard-refresh:",
-        "",
-        "  - insert:",
-        entry,
-        "",
-        "  Tools then surface as mcp__brainpick__brain_* — brain_overview first,",
-        "  then brain_search / brain_read / brain_neighbors.",
-    ]
-    return "\n".join(parts)
+    """Delegate to the modular dsh harness adapter (kept here for backwards compatibility)."""
+    from brainpick.harnesses.dsh import render_dsh_snippet
+
+    return render_dsh_snippet(bundle, brainpick_command(), _package_project_dir() is not None)
 
 
 def henxels_fragment(contract: Path, bundle: Path) -> str:
@@ -517,6 +465,7 @@ def run_doctor(
     # bundle — the one the config points at ([bundle] root, spec/80). The config
     # layers were read from `root` above, so keep that Config instead of re-reading
     # it from the bundle, where it may not exist.
+    config_root = root
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # config problems already have their own line above
         root, config = resolve_bundle(root)
@@ -530,7 +479,7 @@ def run_doctor(
              f"cd {root} && uvx henxels init --template brainpick-brain   (or okf-llm-wiki)")
 
     # artifacts
-    verdict = check_fresh(root, config)
+    verdict = check_fresh(root, config, config_root=config_root)
     if verdict.fresh:
         manifest = json.loads((root / ".brainpick" / "manifest.json").read_text(encoding="utf-8"))
         emit("✓", f"artifacts: fresh (seq {manifest['seq']})")

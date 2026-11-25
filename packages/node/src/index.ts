@@ -100,12 +100,33 @@ export {
   generateBundleId,
   loadConfig,
   LOCAL_CONFIG_FILE,
+  resolveBundle,
+  type AgentConfig,
   type Config,
   type EmbeddingConfig,
   type ExtractionConfig,
   type ModelsConfig,
   type ModulesConfig,
 } from "./config";
+export {
+  agentExcludePatterns,
+  inferConfigRoot,
+  loadAgentPromptFiles,
+  renderAgentPrompt,
+  renderFederatedAgentPrompt,
+  resolveAgentPromptFiles,
+  type AgentPromptFile,
+} from "./agent-prompt";
+export {
+  getHarness,
+  HARNESSES,
+  hostConfigLabels,
+  hostConfigSpecs,
+  skillDestinationOf,
+  type HarnessAdapter,
+  type HostConfigFormat,
+  type HostConfigSpec,
+} from "./harnesses";
 export { diffGraphs, type GraphDelta, type RemovedEdge } from "./deltas";
 export {
   BATCH_SIZE,
@@ -186,6 +207,7 @@ export {
   Brain,
   BrainSet,
   discoverHere,
+  discoverHereWithConfig,
   loadRegistry,
   parseScope,
   qualify,
@@ -201,6 +223,7 @@ export {
 export {
   bumpTimestamp,
   createMcpServer,
+  instructionsFor,
   neighborsPayload,
   overviewPayload,
   readPayload,

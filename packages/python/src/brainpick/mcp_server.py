@@ -1209,7 +1209,7 @@ def contract_payload(target, compile_first: bool = True) -> dict:
 
     if compile_first:
         try:
-            run_compile(root, config=state.config)
+            run_compile(root, config=state.config, config_root=getattr(state, "config_root", None))
             state.load()
         except Exception:  # noqa: BLE001 — a failed compile shows up as an unmet requirement
             pass
@@ -1254,7 +1254,7 @@ def contract_payload(target, compile_first: bool = True) -> dict:
         f"brainpick compile --root {root}"))
 
     try:
-        verdict = check_fresh(root, state.config)
+        verdict = check_fresh(root, state.config, config_root=getattr(state, "config_root", None))
         fresh_ok, fresh_detail = verdict.fresh, (None if verdict.fresh else verdict.reason)
     except Exception as error:  # noqa: BLE001
         fresh_ok, fresh_detail = False, str(error)
@@ -1338,18 +1338,49 @@ def show_payload(target, nodes: list[str] | None = None, focus: str | None = Non
 # -- the FastMCP wrapper -------------------------------------------------------------
 
 
+def _brain_config_pair(brain) -> tuple[Path, object]:
+    from brainpick.agent_prompt import infer_config_root
+    from brainpick.config import load_config
+
+    if brain.config_root is not None:
+        return brain.config_root, load_config(brain.config_root)
+    if brain.state is not None:
+        cfg = brain.state.config
+        return infer_config_root(brain.root, cfg), cfg
+    cfg = load_config(brain.root)
+    return infer_config_root(brain.root, cfg), cfg
+
+
 def _instructions(target) -> str:
+    from brainpick.agent_prompt import (
+        infer_config_root,
+        render_agent_prompt,
+        render_federated_agent_prompt,
+    )
+
     base = ("A compiled knowledge bundle (an agent's brain). Start with brain_overview, "
             "find docs with brain_search, open them with brain_read, walk links with "
             "brain_neighbors, and add knowledge with brain_write.")
     brain_set = _as_set(target)
     if brain_set is None or not brain_set.federated:
-        return base
+        if brain_set is not None:
+            cfg_root, cfg = _brain_config_pair(brain_set.brains[0])
+            extra = render_agent_prompt(cfg_root, cfg)
+        else:
+            cfg_root = getattr(target, "config_root", None) or infer_config_root(target.root, target.config)
+            extra = render_agent_prompt(cfg_root, target.config)
+        return f"{base}\n\n{extra}" if extra else base
     aliases = ", ".join(b.alias + (" (here)" if b.here else " (me)" if is_cortex(b.role) else "")
                         for b in brain_set.brains)
-    return (f"{len(brain_set.brains)} brains behind one server: {aliases}. brain_search searches "
+    text = (f"{len(brain_set.brains)} brains behind one server: {aliases}. brain_search searches "
             "all of them by default (scope narrows to here, me, or aliases); every path is "
             "alias:path and brain_read/brain_neighbors/brain_write take it. " + base)
+    entries = []
+    for b in brain_set.brains:
+        cfg_root, cfg = _brain_config_pair(b)
+        entries.append((cfg_root, cfg, is_cortex(b.role), b.here))
+    extra = render_federated_agent_prompt(entries)
+    return f"{text}\n\n{extra}" if extra else text
 
 
 def create_mcp_server(state, write_refusal: str | None = None):

@@ -4,7 +4,7 @@ about: thing
 title: "brainpick register"
 description: "Add a brain to the federation registry — or list it, or remove one — so a single brainpick mcp entry fronts every brain you work with."
 tags: [cli, spec, agents]
-timestamp: 2026-09-06T16:00:00Z
+timestamp: 2026-11-25T19:16:00+02:00
 ---
 
 # brainpick register
@@ -41,7 +41,8 @@ daemon can supervise and a brain the daemon added is one agents can query
   (`brainpick register .` is the explicit form for the working directory).
 - `--from-hosts` is the migration from the pre-federation shape. It scans the
   agent host configs under `$HOME` — `~/.claude.json` (user and per-project
-  `mcpServers`), `~/.config/opencode/opencode.json`, `~/.codex/config.toml`,
+  `mcpServers`), `claude_desktop_config.json`, `~/.config/opencode/opencode.json`,
+  `~/.gemini/config/mcp_config.json`, `~/.codex/config.toml`,
   `~/.cursor/mcp.json` — for every `brainpick mcp --root DIR` entry and
   registers each DIR exactly as `register DIR` would. An already registered
   root is left alone, a DIR that is not a bundle on this machine is reported

@@ -9,6 +9,7 @@ import { Command, Option } from "commander";
 
 import { checkFresh, runCompile, type CompileResult, type Tier } from "./compile/pipeline";
 import { loadConfig } from "./config";
+import { TARGETS as INTEGRATE_TARGETS } from "./integrate";
 import { connectableHost, postShow, type ShowResult } from "./show-client";
 import { VERSION } from "./version";
 
@@ -226,7 +227,9 @@ program
     let target;
     if (brainSet.federated) {
       target = brainSet;
-      refusal = brainSet.brains.every((b) => loadConfig(b.root).serve.writes === "off") ? WRITES_OFF_REFUSAL : null;
+      refusal = brainSet.brains.every((b) => loadConfig(b.configRoot ?? b.root).serve.writes === "off")
+        ? WRITES_OFF_REFUSAL
+        : null;
     } else {
       target = await brainSet.stateFor(brainSet.brains[0]!);
       refusal = target.config.serve.writes === "off" ? WRITES_OFF_REFUSAL : null;
@@ -377,13 +380,18 @@ program
 
 program
   .command("integrate <target>")
-  .description("install brainpick into an agent harness (skill, MCP, report)")
+  .description(`install brainpick into an agent harness (${INTEGRATE_TARGETS.join(" | ")})`)
   .option("--root <path>", "where brainpick.toml lives — the repo root, not the bundle it points at (default: current directory)", ".")
   .option("--target <dir>", "skills directory to write <name>/SKILL.md into, e.g. ~/.claude/skills (default: the harness's repo-level skills dir)")
+  .option("--link", "symlink SKILL.md to the canonical skill instead of copying")
   .option("--dry-run", "print what integrate would do without writing anything")
-  .action(async (target: string, opts: { root: string; dryRun?: boolean; target?: string }) => {
+  .action(async (target: string, opts: { root: string; dryRun?: boolean; target?: string; link?: boolean }) => {
     const { runIntegrate } = await import("./integrate");
-    process.exitCode = await runIntegrate(target, opts.root, { dryRun: opts.dryRun ?? false, skillsDir: opts.target });
+    process.exitCode = await runIntegrate(target, opts.root, {
+      dryRun: opts.dryRun ?? false,
+      skillsDir: opts.target,
+      symlink: opts.link ?? false,
+    });
   });
 
 program

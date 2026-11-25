@@ -118,6 +118,14 @@ export interface HalfLifeConfig {
   folders: Record<string, number>;
 }
 
+/** [agent] — optional config-level persona and always-on instructions files.
+ * Never compiled, indexed, or vectorized; injected via MCP instructions and
+ * per-harness native rules/includes when the referenced files exist. */
+export interface AgentConfig {
+  persona: string;
+  instructions: string;
+}
+
 export function isBrain(config: Config): boolean {
   return config.brain.format > 0;
 }
@@ -135,6 +143,7 @@ export interface Config {
   similarity_gaps: SimilarityGapsConfig;
   brain: BrainConfig;
   half_life: HalfLifeConfig;
+  agent: AgentConfig;
 }
 
 export function defaultConfig(): Config {
@@ -163,6 +172,7 @@ export function defaultConfig(): Config {
     similarity_gaps: { threshold: 0.75, max_pairs: 50 },
     brain: { format: 0, origin: "", audience: "personal", readers: [], contributing: [] },
     half_life: { default: 0, folders: {} },
+    agent: { persona: "", instructions: "" },
   };
 }
 
@@ -177,6 +187,7 @@ const SECTIONS = [
   "similarity_gaps",
   "brain",
   "half_life",
+  "agent",
 ] as const;
 // [models.*] tables are nested and handled separately below.
 const KNOWN_TOP = new Set(["spec", "models", ...SECTIONS]);
@@ -443,4 +454,16 @@ export function loadConfig(
   }
 
   return config;
+}
+
+/** `--root` the way spec/80 means it: load the config layers at `root`, then
+ * return `[bundleRoot, config]` where `bundleRoot = resolve(root, config.bundle.root)`. */
+export function resolveBundle(
+  root: string,
+  env: Record<string, string | undefined> = process.env,
+  warn: Warn = defaultWarn,
+): [string, Config] {
+  const configRoot = resolve(root);
+  const config = loadConfig(configRoot, env, warn);
+  return [resolve(configRoot, config.bundle.root), config];
 }

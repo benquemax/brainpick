@@ -197,11 +197,11 @@ export async function buildApp(
   config: Config | null = null,
   options: BuildAppOptions = {},
 ): Promise<ServeHandles> {
-  let bundleRoot = resolve(root);
-  const cfg = config ?? loadConfig(bundleRoot);
-  bundleRoot = resolve(bundleRoot, cfg.bundle.root);
+  const configRoot = resolve(root);
+  const cfg = config ?? loadConfig(configRoot);
+  const bundleRoot = resolve(configRoot, cfg.bundle.root);
 
-  const state = new ServeState(bundleRoot, cfg);
+  const state = new ServeState(bundleRoot, cfg, configRoot);
   await state.load();
 
   const app = express();

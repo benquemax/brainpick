@@ -4,18 +4,22 @@ about: thing
 title: "brainpick integrate"
 description: "Install brainpick into an agent harness — the skill, an MCP snippet, the brain report and the brain ritual — additively, with --dry-run."
 tags: [cli, spec]
-timestamp: 2026-10-26T12:00:00Z
+timestamp: 2026-11-25T19:16:00+02:00
 ---
 
 # brainpick integrate
 
-`brainpick integrate TARGET [--root DIR] [--target DIR]` wires brainpick into an agent harness
-additively — it never edits your settings for you. `TARGET` is one of:
+`brainpick integrate TARGET [--root DIR] [--target DIR] [--link] [--dry-run]` wires brainpick into an agent harness
+additively — it never edits your settings for you. Each harness is implemented as an isolated adapter module under `harnesses/` in both engines. `TARGET` is one of:
 
 - `claude-code` — writes the skill to `.claude/skills/brainpick/SKILL.md`, then prints a graph-before-grep `PreToolUse` hook and the `claude mcp add` snippet.
+- `claude-desktop` — prints the `claude_desktop_config.json` MCP snippet (Linux, macOS, Windows); writes skills only if `--target` is passed.
 - `opencode` — writes the skill under `.opencode/skills/` and prints the `opencode.json` MCP server snippet.
+- `dsh` — writes the skill under the `.claude/skills` convention DeepSeek Harness shares and prints the `cordis.patch.yml` insert.
+- `antigravity` — writes the skill under `.agents/skills/` (or `--target ~/.gemini/config/skills`) and prints `~/.gemini/config/mcp_config.json` plus Antigravity `hooks.json` (`SessionStart` + `PreToolUse`) and the native plugin path (`integrations/antigravity/`).
 - `agents-md` — ensures an `AGENTS.md` exists (the one file integrate may create), installs the report markers, and compiles so the block fills.
-- `dsh` — writes the skill under the `.claude/skills` convention dsh shares and prints the `cordis.patch.yml` insert.
+
+Pass `--link` on any harness target to symlink `SKILL.md` to the canonical shipped skill instead of copying it.
 
 Every target also installs [the brain ritual](../../brain-ritual.md) — a static
 `brainpick:begin ritual (v3)` block directly below the report: pull and

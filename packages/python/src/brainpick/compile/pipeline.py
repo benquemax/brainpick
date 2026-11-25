@@ -139,16 +139,19 @@ def _refresh_report(root: Path, bp: Path, graph: dict, tiers: dict, skills: dict
             _atomic_write(agents, updated.encode("utf-8"))
 
 
-def _write_timeline(root: Path, config: Config) -> None:
+def _write_timeline(root: Path, config: Config, config_root: Path | None = None) -> None:
     """Advisory T1 artifact (spec/90): the bundle's git history distilled for the
     Time Machine. A git failure logs and skips the file — it never blocks T1, and
     it is not tracked as a normative manifest tier hash (git state is external)."""
+    from brainpick.agent_prompt import agent_exclude_patterns
+
     try:
         repo_root = find_repo_root(root)
+        excludes = (*config.bundle.exclude, *agent_exclude_patterns(root, config, config_root))
         timeline = build_timeline(
             root, repo_root,
             include_globs=tuple(config.bundle.include),
-            excludes=tuple(config.bundle.exclude),
+            excludes=excludes,
         )
     except Exception as error:  # never let git surprises break the compile
         logger.warning("timeline: skipped (%s)", error)
@@ -163,11 +166,15 @@ def _generator() -> dict:
     return {"impl": "python", "name": "brainpick", "version": __version__}
 
 
-def _scan_bundle(root: Path, config: Config):
+def _scan_bundle(root: Path, config: Config, config_root: Path | None = None):
     """The bundle as [bundle] include/exclude define it (spec/80) — the one scan
     every tier and the freshness check share, so an excluded file is invisible
-    everywhere at once (raw material in a brain, say: greppable, never compiled)."""
-    return scan(root, include=tuple(config.bundle.include), exclude=tuple(config.bundle.exclude))
+    everywhere at once (raw material in a brain, say: greppable, never compiled).
+    Configured `[agent]` persona/instructions files are excluded automatically."""
+    from brainpick.agent_prompt import agent_exclude_patterns
+
+    excludes = (*config.bundle.exclude, *agent_exclude_patterns(root, config, config_root))
+    return scan(root, include=tuple(config.bundle.include), exclude=excludes)
 
 
 def _now() -> str:
@@ -180,11 +187,15 @@ def run_compile(
     only: tuple[str, ...] | None = None,
     config: Config | None = None,
     sample: int | None = None,
+    config_root: Path | None = None,
 ) -> CompileResult:
     # A caller handing in a config (serve, the watcher) already holds the bundle root;
     # a bare root is where the config lives, so honour its [bundle] root (spec/80).
     if config is None:
+        cfg_root = Path(config_root).resolve() if config_root is not None else Path(root).resolve()
         root, config = resolve_bundle(root)
+    else:
+        cfg_root = Path(config_root).resolve() if config_root is not None else None
     root = Path(root)
     bp = root / ".brainpick"
     wanted = set(only) if only else {"t1", "t2", "t3"}
@@ -194,19 +205,19 @@ def run_compile(
         return _compile_t3_only(root, bp, config, full=full, sample=sample)
 
     warnings: list[str] = []
-    docs = _scan_bundle(root, config)
+    docs = _scan_bundle(root, config, cfg_root)
     index_text, disk_index = _prospective_index(root, docs)
     index_changed = index_text != disk_index
     if index_changed:
         _atomic_write(root / INDEX_FILE, index_text.encode("utf-8"))
-        docs = _scan_bundle(root, config)  # the bundle now includes the index as written
+        docs = _scan_bundle(root, config, cfg_root)  # the bundle now includes the index as written
     # The generated skill tree (spec/20) is written like the index: before the
     # scan the artifacts derive from, so the manifest records it as written.
     tree_rel, tree_text, disk_tree = _prospective_skilltree(root, docs, config)
     tree_changed = tree_rel is not None and tree_text != disk_tree
     if tree_changed:
         _atomic_write(root / tree_rel, tree_text.encode("utf-8"))
-        docs = _scan_bundle(root, config)
+        docs = _scan_bundle(root, config, cfg_root)
 
     graph = build_graph(docs)
     graph_text = canonical_json(graph)
@@ -310,7 +321,7 @@ def run_compile(
     _atomic_write(bp / "t1" / "skills.json", skills_text.encode("utf-8"))
     _atomic_write(bp / "t1" / "todos.json", todos_text.encode("utf-8"))
     _atomic_write(bp / "t1" / "conventions.json", conventions_text.encode("utf-8"))
-    _write_timeline(root, config)  # advisory (spec/90) — rides along, never blocks
+    _write_timeline(root, config, cfg_root)  # advisory (spec/90) — rides along, never blocks
 
     if old_manifest is None:
         seq = 1
@@ -446,19 +457,26 @@ def _compile_t3_only(
     return CompileResult(True, manifest["seq"], stats, None, warnings, t3_summary)
 
 
-def check_fresh(root: str | Path, config: Config | None = None) -> Freshness:
+def check_fresh(
+    root: str | Path,
+    config: Config | None = None,
+    config_root: Path | None = None,
+) -> Freshness:
     """The commit gate — deliberately T1-only: it must stay deterministic and
     model-free (spec/10). T2 staleness (vectors lagging the chunks) is reported
     by `status`/`doctor` instead, so a missing embedding backend can never
     block a commit. `root` follows [bundle] root exactly like `run_compile`."""
     if config is None:
+        cfg_root = Path(config_root).resolve() if config_root is not None else Path(root).resolve()
         root, config = resolve_bundle(root)
+    else:
+        cfg_root = Path(config_root).resolve() if config_root is not None else None
     root = Path(root)
     bp = root / ".brainpick"
     if not (bp / "manifest.json").is_file():
         return Freshness(False, "never compiled — run: brainpick compile")
 
-    docs = _scan_bundle(root, config)
+    docs = _scan_bundle(root, config, cfg_root)
     index_text, disk_index = _prospective_index(root, docs)
     if index_text != disk_index:
         return Freshness(False, "stale — run: brainpick compile")
