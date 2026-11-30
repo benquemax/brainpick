@@ -1,6 +1,7 @@
 /** The single R3F scene: edges under nodes, 2D ortho camera, HTML labels — and
  * the holographic brain (shell + perspective orbit rig) while the morph is on. */
 import { Canvas } from '@react-three/fiber';
+import * as THREE from 'three';
 import { BrainCameraRig } from './BrainCameraRig';
 import { BrainShell } from './BrainShell';
 import { CameraRig } from './CameraRig';
@@ -31,10 +32,19 @@ export function CosmosCanvas({
       orthographic
       camera={{ position: [0, 0, 100], zoom: 5, near: 0.1, far: 2000 }}
       dpr={[1, dprCap]}
-      gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }}
-      style={{ position: 'absolute', inset: 0 }}
+      gl={{
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+        toneMapping: THREE.ACESFilmicToneMapping,
+        toneMappingExposure: 1.12,
+      }}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        background: 'radial-gradient(ellipse at 50% 42%, #080d20 0%, #03050c 78%)',
+      }}
     >
-      <color attach="background" args={['#04060c']} />
       {brainActive && <BrainShell runtime={runtime} />}
       <EdgesLayer runtime={runtime} />
       <GhostEdgesLayer runtime={runtime} />

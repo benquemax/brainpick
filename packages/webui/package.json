@@ -17,6 +17,7 @@
     "icons": "node scripts/generate-icons.mjs"
   },
   "dependencies": {
+    "@brainpick/brain-view": "0.1.0",
     "@react-three/drei": "^10.0.0",
     "@react-three/fiber": "^9.0.0",
     "camera-controls": "^3.0.0",
