@@ -1,4 +1,4 @@
 """brainpick — a turn-key brain stack for agents."""
 
-__version__ = "0.8.7"
+__version__ = "0.8.8"
 SPEC_VERSION = "0.1"

@@ -15,6 +15,34 @@
 #   area: brain | cli | mcp | search | config | compile | webui | docs
 
 releases:
+  - version: 0.8.8
+    date: 2026-12-02
+    brain_format: 3
+    summary: >-
+      A broken local ssh client is now reported as a local ssh problem, not
+      as missing push rights. brain_push (both the commit-then-push and the
+      commits-already-ahead paths) and brain_sync's fetch recognise the ssh
+      client's own errors and point at the ssh config and known_hosts — never
+      at --read-only — in both engines.
+    agent_action: >-
+      Nothing to migrate. If a brain_push or brain_sync told you to register
+      a brain --read-only and the error mentioned ssh (bad owner or
+      permissions, bad configuration option, host key verification failed),
+      that was this bug: check your ssh setup with `ssh -T <host>`, and run
+      `git config --global core.sshCommand 'ssh -F ~/.ssh/config'` to bypass
+      a broken system config.
+    changes:
+      - kind: fixed
+        area: mcp
+        text: >-
+          brain_push and brain_sync no longer read a broken local ssh client
+          as missing push rights. git prints `fatal: Could not read from
+          remote repository.` for any ssh failure, so both engines now check
+          the ssh client's own markers (bad owner or permissions, bad
+          configuration option, host key verification failed) before the
+          push-denied markers and, when one matches, append one shared hint
+          naming the local ssh config and ~/.ssh/known_hosts — never the
+          --read-only redirect.
   - version: 0.8.7
     date: 2026-09-25
     brain_format: 3

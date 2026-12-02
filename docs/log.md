@@ -1,5 +1,15 @@
 # Update log
 
+## 2026-12-02
+
+- Fixed: a broken local ssh client is no longer reported as "no push rights".
+  `brain_push` (both the commit-then-push and the commits-already-ahead paths)
+  and `brain_sync`'s fetch now check the ssh client's own markers (`bad owner
+  or permissions`, `bad configuration option`, `host key verification failed`)
+  before the push-denied markers, and append one shared hint naming the local
+  ssh config and `~/.ssh/known_hosts` — never the `--read-only` redirect — in
+  the Python and Node engines alike.
+
 ## 2026-10-26
 
 - Fixed: [brainpick integrate](reference/cli/integrate.md) finds exported skills
