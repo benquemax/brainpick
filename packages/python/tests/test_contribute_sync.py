@@ -12,7 +12,7 @@ import pytest
 from brainpick.config import load_config
 from brainpick.federation import READ_ONLY
 from brainpick.serve.state import ServeState
-from brainpick.sync import push_brain, sync_brain
+from brainpick.sync import local_ssh_problem, push_brain, sync_brain
 
 from conftest import FIXTURE_BUNDLES
 
@@ -111,3 +111,71 @@ def test_push_denied_by_the_remote_teaches_read_only(tmp_path):
     result = push_brain(state_for(local), "add uusi")
     assert result["ok"] is False
     assert "--read-only" in result["hint"] and "brain_contribute" in result["hint"]
+
+
+# -- a broken local ssh client is not a rights problem --------------------------------
+
+SSH_BROKEN = ("Bad owner or permissions on /etc/ssh/ssh_config.d/x.conf\n"
+              "fatal: Could not read from remote repository.\n")
+
+
+def broken_ssh(tmp_path):
+    """An implant whose remote is an ssh URL and whose ssh CLIENT is broken — the
+    exact shape git reports for ANY ssh failure, missing rights included. The
+    test's lever is GIT_SSH_COMMAND: git runs it instead of ssh, so the failure
+    is reproducible on every machine without touching a real ssh config."""
+    local, _ = make_pair(tmp_path)
+    git(local, "remote", "set-url", "origin", "ssh://brainpick.invalid/x.git")
+    script = tmp_path / "broken-ssh.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        "echo 'Bad owner or permissions on /etc/ssh/ssh_config.d/x.conf' >&2\n"
+        "echo 'fatal: Could not read from remote repository.' >&2\n"
+        "exit 255\n",
+        encoding="utf-8")
+    script.chmod(0o755)
+    return local, script
+
+
+def test_local_ssh_problem_reads_the_ssh_client_markers():
+    # the exact lines a broken local ssh config makes git print (see broken_ssh)
+    assert local_ssh_problem(SSH_BROKEN) is True
+    assert local_ssh_problem(SSH_BROKEN.upper()) is True  # case-insensitive
+    assert local_ssh_problem("Bad Configuration Option: ForwardAgent") is True
+    assert local_ssh_problem("Host key verification failed.") is True
+    assert local_ssh_problem("remote: permission denied") is False
+
+
+def test_push_with_a_broken_local_ssh_config_is_not_read_as_missing_rights(tmp_path, monkeypatch):
+    local, script = broken_ssh(tmp_path)
+    monkeypatch.setenv("GIT_SSH_COMMAND", f"'{script}'")
+    (local / "uusi.md").write_text(DOC, encoding="utf-8")
+
+    result = push_brain(state_for(local), "add uusi")
+    assert result["ok"] is False
+    assert "ssh -T" in result["hint"]
+    assert "--read-only" not in result["hint"]
+
+
+def test_sync_with_a_broken_local_ssh_config_says_so_too(tmp_path, monkeypatch):
+    local, script = broken_ssh(tmp_path)
+    monkeypatch.setenv("GIT_SSH_COMMAND", f"'{script}'")
+
+    result = sync_brain(state_for(local))
+    assert result["ok"] is False
+    assert "ssh -T" in result["hint"]
+    assert "--read-only" not in result["hint"]
+
+
+def test_push_of_existing_commits_with_a_broken_local_ssh_config_says_so(tmp_path, monkeypatch):
+    """Nothing new to commit, commits already ahead — the second push path."""
+    local, script = broken_ssh(tmp_path)
+    (local / "uusi.md").write_text(DOC, encoding="utf-8")
+    monkeypatch.setenv("GIT_SSH_COMMAND", f"'{script}'")
+    push_brain(state_for(local), "add uusi")  # commits, the push fails: one commit ahead
+
+    result = push_brain(state_for(local), "nothing new")
+    assert result["ok"] is False
+    assert result["hint"].startswith("push failed:")  # the second path, no new commit
+    assert "ssh -T" in result["hint"]
+    assert "--read-only" not in result["hint"]

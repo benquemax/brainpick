@@ -299,6 +299,7 @@ export async function syncBrain(
   const fetched = runGit(repo, ["fetch", "--quiet"]);
   if (fetched.code !== 0) {
     result.hint = `fetch failed: ${fetched.stderr.trim() || "unknown error"}`;
+    if (localSshProblem(fetched.stderr)) result.hint += sshHint();
     return result;
   }
 
@@ -460,6 +461,27 @@ export function pushDenied(output: string): boolean {
   return DENIED.some((marker) => text.includes(marker));
 }
 
+const SSH_PROBLEM = ["bad owner or permissions", "bad configuration option",
+  "host key verification failed"];
+
+/** Whether a failed git transport is a broken LOCAL ssh client config rather than
+ * a missing right on the remote: git prints `fatal: Could not read from remote
+ * repository.` for ANY ssh failure, so only what ssh itself said tells them apart
+ * (spec/105). */
+export function localSshProblem(output: string): boolean {
+  const text = (output ?? "").toLowerCase();
+  return SSH_PROBLEM.some((marker) => text.includes(marker));
+}
+
+/** The one wording both engines append, so the two cannot drift (spec/105). */
+function sshHint(): string {
+  return " — this looks like a local ssh client problem, not missing push rights: " +
+    "ssh on this machine refused to connect (check it with `ssh -T <host>`; " +
+    "a broken or wrongly owned system ssh config is bypassed with " +
+    "`git config --global core.sshCommand 'ssh -F ~/.ssh/config'`, " +
+    "a host key mismatch is fixed in ~/.ssh/known_hosts).";
+}
+
 export type PushPayload = {
   ok: boolean;
   brain: string;
@@ -563,6 +585,7 @@ export async function pushBrain(
       const pushed = runGit(repo, ["push"]);
       if (pushed.code !== 0) {
         result.hint = `push failed: ${pushed.stderr.trim()}`;
+        if (localSshProblem(pushed.stderr)) result.hint += sshHint();
         return result;
       }
       result.ok = true;
@@ -589,7 +612,9 @@ export async function pushBrain(
     result.commit = commit;
     const output = pushed.stderr || pushed.stdout;
     result.hint = `committed ${commit.slice(0, 8)} but the push failed: ${output.trim()}`;
-    if (pushDenied(output)) {
+    if (localSshProblem(output)) {
+      result.hint += sshHint();
+    } else if (pushDenied(output)) {
       result.hint +=
         " — no push rights on this remote: register this brain --read-only " +
         "and propose changes with brain_contribute instead (spec/105).";

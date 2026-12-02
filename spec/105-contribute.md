@@ -101,6 +101,16 @@ instruction names the cortex's alias when the set has one, else says
 the one place an engine detects the condition, and it detects it from the
 remote's answer, never by guessing.
 
+A LOCAL ssh client failure is never that condition: git prints `fatal:
+Could not read from remote repository.` for any ssh failure, so when the
+output carries `bad owner or permissions`, `bad configuration option` or
+`host key verification failed` (case-insensitive) the hint MUST name the
+local ssh client as the cause, point at `ssh -T <host>`,
+`core.sshCommand` and `~/.ssh/known_hosts`, and MUST NOT offer the
+`--read-only` redirect. `brain_push` appends the same hint whether it
+committed first or only sent commits already ahead, and `brain_sync`
+appends it to its `fetch failed:` line.
+
 **`brain_overview`'s hint** gains one line after any skew line when the
 set holds read-only brains: *"philosophy, cognitive-tools are read-only —
 complement them in me, propose fixes with brain_contribute."*

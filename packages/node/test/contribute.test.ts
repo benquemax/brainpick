@@ -15,7 +15,7 @@ import { contribute, contributePayload, dropProposal, listProposals, proposalDir
 import { Brain, BrainSet, loadRegistry, READ_ONLY, READ_WRITE, registerBrain, runRegister } from "../src/federation";
 import { createMcpServer, overviewPayload, readPayload, writePayload } from "../src/mcp";
 import { ServeState } from "../src/serve/state";
-import { gitStatus, pushBrain, syncBrain } from "../src/sync";
+import { gitStatus, localSshProblem, pushBrain, syncBrain } from "../src/sync";
 import { cleanup, FIXTURE_BUNDLES, tempDir } from "./helpers";
 
 const DOC = "---\ntype: Concept\ntitle: Uusi\ndescription: d\n---\n\n# Uusi\n\n[Kuu](kuu.md)\n";
@@ -438,6 +438,68 @@ describe.skipIf(!HAS_GIT)("read-only sync and push", () => {
     expect(result.ok).toBe(false);
     expect(result.hint).toContain("--read-only");
     expect(result.hint).toContain("brain_contribute");
+  });
+
+  // -- a broken local ssh client is not a rights problem ----------------------------
+
+  /** An implant whose remote is an ssh URL and whose ssh CLIENT is broken — the
+   * exact shape git reports for ANY ssh failure, missing rights included. The
+   * test's lever is GIT_SSH_COMMAND: git runs it instead of ssh, so the failure
+   * is reproducible on every machine without touching a real ssh config. */
+  function brokenSsh(): { local: string; ssh: string } {
+    const { base, local } = makePair();
+    git(local, "remote", "set-url", "origin", "ssh://brainpick.invalid/x.git");
+    const ssh = join(base, "broken-ssh.sh");
+    writeFileSync(
+      ssh,
+      "#!/bin/sh\n" +
+        "echo 'Bad owner or permissions on /etc/ssh/ssh_config.d/x.conf' >&2\n" +
+        "echo 'fatal: Could not read from remote repository.' >&2\n" +
+        "exit 255\n",
+      "utf8",
+    );
+    chmodSync(ssh, 0o755);
+    return { local, ssh };
+  }
+
+  test("localSshProblem reads the ssh client markers, not a rights failure", () => {
+    expect(localSshProblem("Bad owner or permissions on /etc/ssh/ssh_config.d/x")).toBe(true);
+    expect(localSshProblem("BAD OWNER OR PERMISSIONS ON /etc/ssh/ssh_config")).toBe(true);
+    expect(localSshProblem("Bad Configuration Option: ForwardAgent")).toBe(true);
+    expect(localSshProblem("Host key verification failed.")).toBe(true);
+    expect(localSshProblem("remote: permission denied")).toBe(false);
+  });
+
+  test("push with a broken local ssh config is not read as missing rights", async () => {
+    const { local, ssh } = brokenSsh();
+    writeFileSync(join(local, "uusi.md"), DOC, "utf8");
+    process.env["GIT_SSH_COMMAND"] = `'${ssh}'`;
+    const result = await pushBrain(stateFor(local), "add uusi");
+    expect(result.ok).toBe(false);
+    expect(result.hint).toContain("ssh -T");
+    expect(result.hint).not.toContain("--read-only");
+  });
+
+  test("sync with a broken local ssh config says so too", async () => {
+    const { local, ssh } = brokenSsh();
+    process.env["GIT_SSH_COMMAND"] = `'${ssh}'`;
+    const result = await syncBrain(stateFor(local));
+    expect(result.ok).toBe(false);
+    expect(result.hint).toContain("ssh -T");
+    expect(result.hint).not.toContain("--read-only");
+  });
+
+  test("push of existing commits with a broken local ssh config says so", async () => {
+    // nothing new to commit, commits already ahead — the second push path
+    const { local, ssh } = brokenSsh();
+    writeFileSync(join(local, "uusi.md"), DOC, "utf8");
+    process.env["GIT_SSH_COMMAND"] = `'${ssh}'`;
+    await pushBrain(stateFor(local), "add uusi"); // commits, the push fails: one commit ahead
+    const result = await pushBrain(stateFor(local), "nothing new");
+    expect(result.ok).toBe(false);
+    expect(result.hint.startsWith("push failed:")).toBe(true); // the second path, no new commit
+    expect(result.hint).toContain("ssh -T");
+    expect(result.hint).not.toContain("--read-only");
   });
 });
 

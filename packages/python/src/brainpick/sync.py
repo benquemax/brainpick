@@ -250,6 +250,8 @@ def sync_brain(state, budget_tokens: int | None = None, access: str = "read-writ
     code, _, err = run_git(repo, "fetch", "--quiet")
     if code != 0:
         result["hint"] = f"fetch failed: {err.strip() or 'unknown error'}"
+        if local_ssh_problem(err):
+            result["hint"] += _ssh_hint()
         return result
 
     ahead, behind = ahead_behind(repo)
@@ -411,6 +413,28 @@ def _push_denied(output: str) -> bool:
     return any(marker in text for marker in _DENIED)
 
 
+_SSH_PROBLEM = ("bad owner or permissions", "bad configuration option",
+                "host key verification failed")
+
+
+def local_ssh_problem(output: str) -> bool:
+    """Whether a failed git transport is a broken LOCAL ssh client config rather than
+    a missing right on the remote: git prints `fatal: Could not read from remote
+    repository.` for ANY ssh failure, so only what ssh itself said tells them apart
+    (spec/105)."""
+    text = (output or "").lower()
+    return any(marker in text for marker in _SSH_PROBLEM)
+
+
+def _ssh_hint() -> str:
+    """The one wording both engines append, so the two cannot drift (spec/105)."""
+    return (" — this looks like a local ssh client problem, not missing push rights: "
+            "ssh on this machine refused to connect (check it with `ssh -T <host>`; "
+            "a broken or wrongly owned system ssh config is bypassed with "
+            "`git config --global core.sshCommand 'ssh -F ~/.ssh/config'`, "
+            "a host key mismatch is fixed in ~/.ssh/known_hosts).")
+
+
 def _report_pathspecs(root: Path, repo: Path) -> list[str]:
     """Repo-relative paths of the AGENTS.md files carrying a brainpick report block
     (spec/20): the bundle root's and, when the bundle is a subdirectory, the repo
@@ -510,6 +534,8 @@ def push_brain(state, message: str, access: str = "read-write") -> dict:
             code, _, err = run_git(repo, "push")
             if code != 0:
                 result["hint"] = f"push failed: {err.strip()}"
+                if local_ssh_problem(err):
+                    result["hint"] += _ssh_hint()
                 return result
             result.update({"ok": True, "pushed": True,
                            "commit": run_git(repo, "rev-parse", "HEAD")[1].strip(),
@@ -529,7 +555,9 @@ def push_brain(state, message: str, access: str = "read-write") -> dict:
     code, out, err = run_git(repo, "push")
     if code != 0:
         hint = f"committed {commit[:8]} but the push failed: {(err or out).strip()}"
-        if _push_denied(err or out):
+        if local_ssh_problem(err or out):
+            hint += _ssh_hint()
+        elif _push_denied(err or out):
             hint += (" — no push rights on this remote: register this brain --read-only "
                      "and propose changes with brain_contribute instead (spec/105).")
         result.update({"commit": commit, "hint": hint})
